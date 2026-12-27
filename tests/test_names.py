@@ -529,16 +529,21 @@ def test_ac6_identifier_safety_over_200_seeds():
 # ------------------------------------------------------------------- AC7
 
 def test_ac7_protocol_is_rest_and_build_names_takes_no_protocol(tmp_path):
-    """AC7 manifest protocol is rest, build_names has no protocol parameter, the CLI has no --proto."""
+    """AC7 manifest protocol is rest, build_names has no protocol parameter, --proto rest equals the default, --proto grpc is rejected."""
     mod = _names_module()
     params = list(inspect.signature(mod.build_names).parameters)
     assert params == ["seed", "domain_key"], params
     for seed in SEEDS:
         assert _manifest(seed).get("protocol") == "rest", f"seed {seed}: protocol"
+    plain = support.run_cli("new", "--seed", "1", "--out", tmp_path / "plain")
+    assert plain.returncode == 0, plain.stderr[-300:]
     r = support.run_cli("new", "--seed", "1", "--out", tmp_path / "x", "--proto", "rest")
+    assert r.returncode == 0, f"rc={r.returncode} {r.stderr[-300:]}"
+    assert support.tree_hash(tmp_path / "x") == support.tree_hash(tmp_path / "plain")
+    r = support.run_cli("new", "--seed", "1", "--out", tmp_path / "y", "--proto", "grpc")
     assert r.returncode == 2, f"rc={r.returncode}"
     assert r.stderr.strip()
-    assert not (tmp_path / "x").exists()
+    assert not (tmp_path / "y").exists()
 
 
 # ------------------------------------------------------------------- AC8

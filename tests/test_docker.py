@@ -29,8 +29,8 @@ def _host_port(name):
     return None
 
 
-def test_ac16_docker_build_run_health_nonroot_and_no_leaks():
-    """AC16 docker build/run of seed 4: /health 200 within 30 s, non-root, no manifest*, no leak words in /app."""
+def _run_docker_check(proto):
+    """Docker build/run of seed 4: /health 200 within 30 s, non-root, no manifest*, no leak words in /app."""
     try:
         info = _docker("info", timeout=60)
         docker_ok = info.returncode == 0
@@ -41,10 +41,13 @@ def test_ac16_docker_build_run_health_nonroot_and_no_leaks():
     if not docker_ok:
         pytest.fail(f"docker is unreachable (DOCKER_HOST={os.environ.get('DOCKER_HOST')!r}): {detail}")
 
-    name = f"apigen-itest-{os.getpid()}"
+    name = f"apigen-itest-{proto}-{os.getpid()}"
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "gen"
-        res = support.gen(4, out)
+        if proto == "rest":
+            res = support.gen(4, out)
+        else:
+            res = support.run_cli("new", "--seed", "4", "--out", out, "--proto", proto)
         assert res.returncode == 0, f"generation failed rc={res.returncode}: {res.stderr}"
         app_dir = out / "app"
         assert (app_dir / "Dockerfile").is_file(), "DIR/app/Dockerfile missing"
@@ -97,3 +100,13 @@ def test_ac16_docker_build_run_health_nonroot_and_no_leaks():
         finally:
             _docker("rm", "-f", name, timeout=120)
             _docker("rmi", name, timeout=120)
+
+
+def test_ac16_docker_build_run_health_nonroot_and_no_leaks():
+    """AC16 docker build/run of seed 4 (rest)."""
+    _run_docker_check("rest")
+
+
+def test_ac21_graphql_docker_build_run_health_nonroot_and_no_leaks():
+    """AC21 docker build/run of seed 4 (graphql)."""
+    _run_docker_check("graphql")

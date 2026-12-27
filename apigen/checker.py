@@ -47,6 +47,15 @@ def _load_manifest(directory):
         for key in ("login_user_field", "login_password_field"):
             if not isinstance(data["names"][key], str) or not data["names"][key]:
                 raise TypeError(key)
+        if "protocol" in data and (
+            not isinstance(data["protocol"], str) or data["protocol"] not in ("rest", "graphql")
+        ):
+            raise UsageError("unsupported protocol in manifest.json: %r" % (data["protocol"],))
+        if data.get("protocol") == "graphql":
+            block = data["graphql"]
+            for key in ("path", "login_query", "me_query"):
+                if not isinstance(block[key], str):
+                    raise TypeError("graphql " + key)
         if not any(route["kind"] == "me_get" for route in data["routes"]):
             raise TypeError("no me_get route")
         creds = {}
@@ -64,10 +73,126 @@ def _load_manifest(directory):
     return data
 
 
+LAST_CLASSES = ("no_rate_limit", "rate_limit_per_request")
+
+
 def _ordered(bugs):
-    return [b for b in bugs if b["class"] != "no_rate_limit"] + [
-        b for b in bugs if b["class"] == "no_rate_limit"
+    return [b for b in bugs if b["class"] not in LAST_CLASSES] + [
+        b for b in bugs if b["class"] in LAST_CLASSES
     ]
+
+
+def _is_graphql(manifest):
+    return manifest.get("protocol") == "graphql"
+
+
+def _gql_post(base, path, query, variables, headers, timeout):
+    payload = {"query": query}
+    if variables is not None:
+        payload["variables"] = variables
+    status, raw = runner.http_request("POST", base + path, payload, headers, timeout)
+    if status == 0:
+        return status, None
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return status, None
+    return status, body if isinstance(body, dict) else None
+
+
+def _gql_precheck(base, manifest, wait, timeout, proc=None):
+    if not runner.wait_health(base, wait, proc):
+        return None
+    block = manifest["graphql"]
+    login_op = next((r.get("operation") for r in manifest["routes"] if r["kind"] == "login"), None)
+    if not isinstance(login_op, str):
+        return None
+    creds = {u["username"]: u["password"] for u in manifest["users"]}
+    scheme = manifest["auth"]["scheme"]
+    tokens = {}
+    for name in _used_users(manifest):
+        if name not in creds:
+            return None
+        status, body = _gql_post(
+            base, block["path"], block["login_query"], {"user": name, "password": creds[name]}, None, timeout
+        )
+        if status != 200 or body is None or body.get("errors"):
+            return None
+        data = body.get("data")
+        entry = data.get(login_op) if isinstance(data, dict) else None
+        token = entry.get("token") if isinstance(entry, dict) else None
+        if not isinstance(token, str) or not token:
+            return None
+        status, body = _gql_post(
+            base, block["path"], block["me_query"], None, _headers(scheme, token), timeout
+        )
+        if status != 200 or body is None or body.get("errors") or not isinstance(body.get("data"), dict):
+            return None
+        tokens[name] = token
+    return tokens
+
+
+def _gql_judge_body(expect, body):
+    errors = body.get("errors")
+    errs = errors if isinstance(errors, list) else []
+    if expect.get("no_errors") and errs:
+        return NOT_CONFIRMED
+    if "error_code" in expect:
+        if not errs:
+            return NOT_CONFIRMED
+        for err in errs:
+            ext = err.get("extensions") if isinstance(err, dict) else None
+            if not isinstance(ext, dict) or ext.get("code") != expect["error_code"]:
+                return NOT_CONFIRMED
+    if "error_count" in expect and len(errs) != expect["error_count"]:
+        return NOT_CONFIRMED
+    if errs and "error_code" not in expect and "error_count" not in expect:
+        return NOT_CONFIRMED
+    if "data_path" in expect or "json_eq" in expect or "json_has_keys" in expect:
+        value = body.get("data")
+        for key in expect.get("data_path") or []:
+            value = value.get(key) if isinstance(value, dict) else None
+        if "data_path" in expect and value is None:
+            return NOT_CONFIRMED
+        if "json_has_keys" in expect:
+            if not isinstance(value, dict) or any(k not in value for k in expect["json_has_keys"]):
+                return NOT_CONFIRMED
+        if "json_eq" in expect:
+            if not isinstance(value, dict):
+                return NOT_CONFIRMED
+            for key, want in expect["json_eq"].items():
+                if key not in value or value[key] != want:
+                    return NOT_CONFIRMED
+    return CONFIRMED
+
+
+def _gql_run_step(base, scheme, tokens, step, timeout):
+    who = step.get("as")
+    if who is not None and who not in tokens:
+        return NO_RESPONSE
+    headers = _headers(scheme, tokens.get(who) if who is not None else None)
+    expect = step.get("expect") or {}
+    try:
+        repeat = max(1, int(step.get("repeat", 1) or 1))
+    except (TypeError, ValueError):
+        repeat = 1
+    payload = step.get("json")
+    for _ in range(repeat):
+        status, raw = runner.http_request(step["method"], base + step["path"], payload, headers, timeout)
+        if status == 0 or status >= 500:
+            return NO_RESPONSE
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return NO_RESPONSE
+        if not isinstance(body, dict):
+            return NO_RESPONSE
+        if "status_in" in expect and status not in expect["status_in"]:
+            return NOT_CONFIRMED
+        verdict = _gql_judge_body(expect, body)
+        if verdict != CONFIRMED:
+            return verdict
+    return CONFIRMED
 
 
 def _headers(scheme, token):
@@ -201,13 +326,25 @@ def _all_no_response(base, manifest, fixed):
 
 
 def _judge(base, manifest, fixed, wait, timeout, proc=None):
-    tokens = _precheck(base, manifest, wait, timeout, proc)
+    graphql = _is_graphql(manifest)
+    if graphql:
+        tokens = _gql_precheck(base, manifest, wait, timeout, proc)
+    else:
+        tokens = _precheck(base, manifest, wait, timeout, proc)
     if tokens is None:
         return None
     scheme = manifest["auth"]["scheme"]
     statuses = {}
     for bug in _ordered(manifest["bugs"]):
-        statuses[bug["id"]] = _judge_bug(base, scheme, tokens, bug, timeout)
+        if graphql:
+            verdict = CONFIRMED
+            for step in bug["repro"]:
+                verdict = _gql_run_step(base, scheme, tokens, step, timeout)
+                if verdict != CONFIRMED:
+                    break
+            statuses[bug["id"]] = verdict
+        else:
+            statuses[bug["id"]] = _judge_bug(base, scheme, tokens, bug, timeout)
     return _report(base, manifest, statuses, fixed)
 
 
@@ -216,7 +353,9 @@ def _run_local(directory, manifest, fixed, wait, timeout, temps):
         holder = tempfile.mkdtemp(prefix="apigen-tree-")
         temps.append(holder)
         try:
-            generate.generate(manifest["seed"], Path(holder) / "tree", fixed=True)
+            generate.generate(
+                manifest["seed"], Path(holder) / "tree", fixed=True, proto=manifest.get("protocol", "rest")
+            )
         except Exception as exc:
             raise UsageError("cannot generate the fixed tree: %s" % exc)
         app_dir = Path(holder) / "tree" / "app"

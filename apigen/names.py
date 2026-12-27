@@ -43,6 +43,11 @@ LOGIN_PASSWORD_FIELDS = ["password", "passcode", "passwd", "pwd", "passphrase", 
 
 FIXED_FIELDS = ["id", "created_at", "display_name", "api_key", "token"]
 
+GRAPHQL_PATHS = [
+    "/graphql", "/gql", "/query", "/graph", "/api/graphql",
+    "/v1/graphql", "/v2/graphql", "/api/gql", "/endpoint", "/api/query",
+]
+
 
 class NamePoolExhausted(ValueError):
     pass
@@ -63,6 +68,10 @@ def pick(stream, pool, avoid):
         if value not in blocked:
             return value
     raise NamePoolExhausted("no value is left in a pool of %d" % len(items))
+
+
+def graphql_path(seed):
+    return pick(Stream(seed, "names:graphql_path"), GRAPHQL_PATHS, set())
 
 
 def _first_segment(path):
