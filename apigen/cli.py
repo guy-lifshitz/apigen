@@ -1,0 +1,61 @@
+import argparse
+import sys
+
+from . import checker, generate
+
+
+def _parser():
+    parser = argparse.ArgumentParser(prog="apigen")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    new = sub.add_parser("new", help="generate a test application tree")
+    new.add_argument("--seed", type=int, required=True)
+    new.add_argument("--out", required=True)
+    new.add_argument("--fixed", action="store_true")
+
+    chk = sub.add_parser("check", help="judge the listed errors against a running application")
+    chk.add_argument("dir")
+    chk.add_argument("--fixed", action="store_true")
+    chk.add_argument("--url")
+    chk.add_argument("--wait", type=float, default=30.0)
+    chk.add_argument("--timeout", type=float, default=5.0)
+    return parser
+
+
+def _cmd_new(args):
+    try:
+        info = generate.generate(args.seed, args.out, args.fixed)
+    except generate.OutDirNotEmpty as exc:
+        sys.stderr.write("error: %s\n" % exc)
+        return 1
+    except OSError as exc:
+        sys.stderr.write("error: cannot write output: %s\n" % exc)
+        return 1
+    sys.stdout.write(
+        "generated seed=%d domain=%s variant=%s routes=%d bugs=%d\n"
+        % (info["seed"], info["domain"], info["variant"], info["routes"], info["bugs"])
+    )
+    return 0
+
+
+def _cmd_check(args):
+    try:
+        report = checker.check(
+            args.dir, fixed=args.fixed, url=args.url, wait=args.wait, timeout=args.timeout
+        )
+    except checker.UsageError as exc:
+        sys.stderr.write("error: %s\n" % exc)
+        return 2
+    sys.stdout.write("\n".join(report.lines) + "\n")
+    return report.code
+
+
+def main(argv=None):
+    parser = _parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 2
+    if args.command == "new":
+        return _cmd_new(args)
+    return _cmd_check(args)

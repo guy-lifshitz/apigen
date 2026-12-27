@@ -1,0 +1,440 @@
+import json
+from pathlib import Path
+
+PINS = Path(__file__).resolve().parent / "pins"
+
+HEAD = '''import base64
+import hashlib
+import hmac
+import json
+import os
+import sqlite3
+import threading
+import time
+import uuid
+from contextlib import asynccontextmanager, closing
+from pathlib import Path
+
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+SEED_PATH = Path(__file__).with_name("seed_data.json")'''
+
+DB_BLOCK = '''def db_path():
+    return os.path.join(os.environ.get("APP_DATA_DIR", "./data"), "app.db")
+
+
+def init_db():
+    path = db_path()
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    if os.path.exists(path):
+        os.remove(path)
+    seed = json.loads(SEED_PATH.read_text(encoding="utf-8"))
+    with closing(sqlite3.connect(path)) as conn:
+        for statement in SCHEMA:
+            conn.execute(statement)
+        for table, rows in seed.items():
+            for row in rows:
+                cols = list(row)
+                marks = ", ".join("?" for _ in cols)
+                conn.execute(
+                    "INSERT INTO " + table + " (" + ", ".join(cols) + ") VALUES (" + marks + ")",
+                    [row[c] for c in cols],
+                )
+        conn.commit()
+
+
+def query(sql, args=()):
+    with closing(sqlite3.connect(db_path())) as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(r) for r in conn.execute(sql, args).fetchall()]
+
+
+def execute(sql, args=()):
+    with closing(sqlite3.connect(db_path())) as conn:
+        cur = conn.execute(sql, args)
+        conn.commit()
+        return cur.lastrowid
+
+
+def find_row(table, row_id):
+    if not -(2 ** 62) < row_id < 2 ** 62:
+        return None
+    rows = query("SELECT * FROM " + table + " WHERE id = ?", (row_id,))
+    return rows[0] if rows else None
+
+
+def visible(row, user):
+    return row is not None and (user["role"] == "admin" or row["owner_id"] == user["id"])
+
+
+def insert_row(table, owner_id, values):
+    cols = ["owner_id", "internal_id", "created_at"] + list(values)
+    args = [owner_id, uuid.uuid4().hex[:12], time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())]
+    args += list(values.values())
+    marks = ", ".join("?" for _ in cols)
+    new_id = execute(
+        "INSERT INTO " + table + " (" + ", ".join(cols) + ") VALUES (" + marks + ")",
+        args,
+    )
+    return find_row(table, new_id)
+
+
+def update_row(table, row_id, changes):
+    if changes:
+        sets = ", ".join(col + " = ?" for col in changes)
+        execute("UPDATE " + table + " SET " + sets + " WHERE id = ?", list(changes.values()) + [row_id])
+    return find_row(table, row_id)
+
+
+def check_password(password, stored):
+    try:
+        _, salt, digest = stored.split("$")
+        probe = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), 10000).hex()
+    except ValueError:
+        return False
+    return hmac.compare_digest(probe, digest)'''
+
+LIMITER_STATE = '''FAILURES = {}
+FAILURES_LOCK = threading.Lock()'''
+
+JWT_BLOCK = '''def b64e(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def b64d(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def sign(signing_input):
+    return b64e(hmac.new(JWT_KEY, signing_input.encode("ascii"), hashlib.sha256).digest())
+
+
+def issue_token(user):
+    head = b64e(json.dumps({"alg": "HS256", "typ": "JWT"}).encode("utf-8"))
+    claims = b64e(json.dumps({"sub": user["id"], "exp": int(time.time()) + 3600}).encode("utf-8"))
+    return head + "." + claims + "." + sign(head + "." + claims)
+
+
+def read_token(value):
+    scheme, _, token = value.partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    parts = token.strip().split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        head = json.loads(b64d(parts[0]))
+        if head.get("alg") != "HS256":
+            return None
+        if not hmac.compare_digest(sign(parts[0] + "." + parts[1]), parts[2]):
+            return None
+        claims = json.loads(b64d(parts[1]))
+        if claims["exp"] <= time.time():
+            return None
+        return int(claims["sub"])
+    except Exception:
+        return None
+
+
+def current_user(request: Request):
+    uid = read_token(request.headers.get("authorization", ""))
+    row = find_row("users", uid) if uid is not None else None
+    if row is None:
+        raise HTTPException(status_code=401, detail="unauthorized")
+    return row'''
+
+APIKEY_BLOCK = '''def issue_token(user):
+    return user["api_key"]
+
+
+def current_user(request: Request):
+    key = request.headers.get("x-api-key", "")
+    rows = query("SELECT * FROM users WHERE api_key = ?", (key,)) if key else []
+    if not rows:
+        raise HTTPException(status_code=401, detail="unauthorized")
+    return rows[0]'''
+
+ADMIN_BLOCK = '''def require_admin(user: dict = Depends(current_user)):
+    if user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="forbidden")
+    return user'''
+
+APP_BLOCK = '''@asynccontextmanager
+async def lifespan(app):
+    init_db()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)'''
+
+USER_MODELS = '''class UserOut(BaseModel):
+    id: int
+    username: str
+    role: str
+    display_name: str
+
+
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+
+class MePatch(BaseModel):
+    display_name: str | None = None'''
+
+HEALTH = '''@app.get("/health")
+def health():
+    return {"status": "ok"}'''
+
+LOGIN_LIMITED = '''@app.post("%(P)s/auth/login")
+def login(body: LoginIn, request: Request):
+    slot = (request.client.host if request.client else "", body.username)
+    with FAILURES_LOCK:
+        now = time.monotonic()
+        recent = [t for t in FAILURES.get(slot, []) if now - t < 60]
+        FAILURES[slot] = recent
+        if len(recent) >= 5:
+            raise HTTPException(status_code=429, detail="too many attempts")
+    rows = query("SELECT * FROM users WHERE username = ?", (body.username,))
+    if not rows or not check_password(body.password, rows[0]["password_hash"]):
+        with FAILURES_LOCK:
+            FAILURES.setdefault(slot, []).append(time.monotonic())
+        raise HTTPException(status_code=401, detail="invalid credentials")
+    return {"token": issue_token(rows[0])}'''
+
+LOGIN_OPEN = '''@app.post("%(P)s/auth/login")
+def login(body: LoginIn):
+    rows = query("SELECT * FROM users WHERE username = ?", (body.username,))
+    if not rows or not check_password(body.password, rows[0]["password_hash"]):
+        raise HTTPException(status_code=401, detail="invalid credentials")
+    return {"token": issue_token(rows[0])}'''
+
+ME_GET = '''@app.get("%(P)s/auth/me", response_model=UserOut)
+def me_get(user: dict = Depends(current_user)):
+    return %(ret)s'''
+
+ME_UPDATE = '''@app.patch("%(P)s/auth/me", response_model=UserOut)
+def me_update(body: MePatch, user: dict = Depends(current_user)):
+    changes = {k: v for k, v in body.model_dump().items() if v is not None}
+    return update_row("users", user["id"], changes)'''
+
+ME_UPDATE_BLIND = '''USER_COLUMNS = ("display_name", "role")
+
+
+@app.patch("%(P)s/auth/me", response_model=UserOut)
+def me_update(body: dict = Body(...), user: dict = Depends(current_user)):
+    changes = {k: str(v) for k, v in body.items() if k in USER_COLUMNS}
+    return update_row("users", user["id"], changes)'''
+
+ADMIN_USERS = '''@app.get("%(P)s/admin/users", response_model=list[UserOut])
+def admin_users(user: dict = Depends(%(dep)s)):
+    return query("SELECT * FROM users ORDER BY id")'''
+
+ADMIN_SUMMARY = '''@app.get("%(P)s/admin/summary")
+def admin_summary(user: dict = Depends(%(dep)s)):
+    counts = {"users": query("SELECT COUNT(*) AS n FROM users")[0]["n"]}
+%(lines)s
+    return counts'''
+
+ADMIN_RECOUNT = '''@app.post("%(P)s/admin/%(alias)s/recount")
+def admin_recount(user: dict = Depends(%(dep)s)):
+    return {"resource": "%(key)s", "count": query("SELECT COUNT(*) AS n FROM %(table)s")[0]["n"]}'''
+
+LIST_T = '''@app.get("%(base)s", response_model=list[Out%(i)d])
+def list_%(i)d(user: dict = Depends(current_user)):
+    if user["role"] == "admin":
+        return query("SELECT * FROM %(table)s ORDER BY id")
+    return query("SELECT * FROM %(table)s WHERE owner_id = ? ORDER BY id", (user["id"],))'''
+
+CREATE_T = '''@app.post("%(base)s", response_model=Out%(i)d, status_code=201)
+def create_%(i)d(body: In%(i)d, user: dict = Depends(current_user)):
+    return insert_row("%(table)s", user["id"], body.model_dump())'''
+
+CREATE_OWNED_T = '''@app.post("%(base)s", response_model=Out%(i)d, status_code=201)
+def create_%(i)d(body: InOwned%(i)d, user: dict = Depends(current_user)):
+    values = body.model_dump(exclude={"owner_id"})
+    owner = body.owner_id if body.owner_id is not None else user["id"]
+    return insert_row("%(table)s", owner, values)'''
+
+GET_T = '''@app.get("%(base)s/{id}", response_model=Out%(i)d)
+def get_%(i)d(id: int, user: dict = Depends(current_user)):
+    row = find_row("%(table)s", id)
+    if %(cond)s:
+        raise HTTPException(status_code=404, detail="not found")
+    return %(ret)s'''
+
+UPDATE_T = '''@app.patch("%(base)s/{id}", response_model=Out%(i)d)
+def update_%(i)d(id: int, body: Patch%(i)d, user: dict = Depends(current_user)):
+    row = find_row("%(table)s", id)
+    if not visible(row, user):
+        raise HTTPException(status_code=404, detail="not found")
+    changes = {k: v for k, v in body.model_dump().items() if v is not None}
+    return update_row("%(table)s", id, changes)'''
+
+DELETE_T = '''@app.delete("%(base)s/{id}")
+def delete_%(i)d(id: int, user: dict = Depends(current_user)):
+    row = find_row("%(table)s", id)
+    if not visible(row, user):
+        raise HTTPException(status_code=404, detail="not found")
+    execute("DELETE FROM %(table)s WHERE id = ?", (id,))
+    return {"deleted": id}'''
+
+
+def _pytype(kind):
+    return "int" if kind == "int" else "str"
+
+
+def _sqltype(kind):
+    return "INTEGER" if kind == "int" else "TEXT"
+
+
+def _models(res, owned):
+    i = res["index"]
+    out = ["class Out%d(BaseModel):" % i, "    id: int", "    owner_id: int", "    created_at: str"]
+    for f in res["fields"]:
+        out.append("    %s: %s" % (f["name"], _pytype(f["type"])))
+    inp = ["class In%d(BaseModel):" % i]
+    patch = ["class Patch%d(BaseModel):" % i]
+    for f in res["fields"]:
+        inp.append("    %s: %s" % (f["name"], _pytype(f["type"])))
+        patch.append("    %s: %s | None = None" % (f["name"], _pytype(f["type"])))
+    blocks = ["\n".join(out), "\n".join(inp), "\n".join(patch)]
+    if owned:
+        blocks.append("class InOwned%d(In%d):\n    owner_id: int | None = None" % (i, i))
+    return blocks
+
+
+def _schema(plan):
+    stmts = [
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL, role TEXT NOT NULL, "
+        "password_hash TEXT NOT NULL, api_key TEXT NOT NULL, display_name TEXT NOT NULL)"
+    ]
+    for res in plan["resources"]:
+        cols = ["id INTEGER PRIMARY KEY", "owner_id INTEGER NOT NULL", "internal_id TEXT NOT NULL",
+                "created_at TEXT NOT NULL"]
+        cols += ["%s %s" % (f["name"], _sqltype(f["type"])) for f in res["fields"]]
+        stmts.append("CREATE TABLE %s (%s)" % (res["table"], ", ".join(cols)))
+    return "SCHEMA = [\n" + "".join("    %s,\n" % json.dumps(s) for s in stmts) + "]"
+
+
+def _main(plan):
+    fixed = plan["variant"] == "fixed"
+    planted = plan["planted"]
+    prefix = plan["prefix"]
+
+    def broken(cls):
+        return cls in planted and not fixed
+
+    limiter = ("no_rate_limit" not in planted) or fixed
+    mass = planted.get("mass_assignment", {})
+    expo = planted.get("data_exposure", {})
+    bola = planted.get("bola", {})
+    bfla = planted.get("bfla", {})
+
+    blocks = [HEAD, _schema(plan)]
+    if plan["auth"]["scheme"] == "jwt":
+        blocks.append('JWT_KEY = b"%s"' % plan["auth"]["jwt_key"])
+    blocks.append(DB_BLOCK)
+    if limiter:
+        blocks.append(LIMITER_STATE)
+    blocks.append(JWT_BLOCK if plan["auth"]["scheme"] == "jwt" else APIKEY_BLOCK)
+    blocks.append(ADMIN_BLOCK)
+    blocks.append(APP_BLOCK)
+    blocks.append(USER_MODELS)
+    for res in plan["resources"]:
+        owned = broken("mass_assignment") and mass.get("mode") == "create" and mass["resource"] == res["key"]
+        blocks.extend(_models(res, owned))
+
+    subst = {"P": prefix}
+    blocks.append(HEALTH)
+    blocks.append((LOGIN_LIMITED if limiter else LOGIN_OPEN) % subst)
+    leak_me = broken("data_exposure") and expo.get("target") == "me"
+    blocks.append(ME_GET % {"P": prefix, "ret": "JSONResponse(user)" if leak_me else "user"})
+    if broken("mass_assignment") and mass.get("mode") == "me":
+        blocks.append(ME_UPDATE_BLIND % subst)
+    else:
+        blocks.append(ME_UPDATE % subst)
+
+    for res in plan["resources"]:
+        i = res["index"]
+        key = res["key"]
+        info = {"base": prefix + "/" + res["alias"], "i": i, "table": res["table"]}
+        blocks.append(LIST_T % info)
+        if broken("mass_assignment") and mass.get("mode") == "create" and mass["resource"] == key:
+            blocks.append(CREATE_OWNED_T % info)
+        else:
+            blocks.append(CREATE_T % info)
+        no_owner_check = broken("bola") and bola["resource"] == key
+        leak = broken("data_exposure") and expo.get("target") == "object" and expo["resource"] == key
+        get_info = dict(info)
+        get_info["cond"] = "row is None" if no_owner_check else "not visible(row, user)"
+        get_info["ret"] = "JSONResponse(row)" if leak else "row"
+        blocks.append(GET_T % get_info)
+        blocks.append(UPDATE_T % info)
+        if res["delete"]:
+            blocks.append(DELETE_T % info)
+
+    admin = plan["admin_routes"]
+
+    def dep(pos):
+        return "current_user" if broken("bfla") and bfla.get("index") == pos else "require_admin"
+
+    blocks.append(ADMIN_USERS % {"P": prefix, "dep": dep(0)})
+    lines = "\n".join(
+        '    counts["%s"] = query("SELECT COUNT(*) AS n FROM %s")[0]["n"]' % (r["key"], r["table"])
+        for r in plan["resources"]
+    )
+    blocks.append(ADMIN_SUMMARY % {"P": prefix, "dep": dep(1), "lines": lines})
+    if len(admin) > 2:
+        res = next(r for r in plan["resources"] if r["key"] == admin[2]["resource"])
+        blocks.append(ADMIN_RECOUNT % {
+            "P": prefix, "alias": res["alias"], "dep": dep(2), "key": res["key"], "table": res["table"],
+        })
+    return "\n\n\n".join(blocks) + "\n"
+
+
+def _seed(plan):
+    data = {
+        "users": [
+            {
+                "id": u["id"],
+                "username": u["username"],
+                "role": u["role"],
+                "password_hash": u["password_hash"],
+                "api_key": u["api_key"],
+                "display_name": u["display_name"],
+            }
+            for u in plan["users"]
+        ]
+    }
+    for res in plan["resources"]:
+        data[res["table"]] = res["rows"]
+    return json.dumps(data, sort_keys=True, indent=2, ensure_ascii=True) + "\n"
+
+
+def _dockerfile():
+    base = (PINS / "base-image.txt").read_bytes().decode("utf-8").strip()
+    lines = [
+        "FROM " + base,
+        "WORKDIR /app",
+        "COPY requirements.txt .",
+        "RUN pip install --no-cache-dir -r requirements.txt",
+        "COPY . .",
+        "ENV APP_DATA_DIR=/tmp/appdata",
+        "RUN useradd --system --no-create-home --uid 10001 appuser",
+        "USER appuser",
+        "EXPOSE 8000",
+        'CMD ["python","-m","uvicorn","main:app","--host","0.0.0.0","--port","8000"]',
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def render_app(plan):
+    return {
+        "Dockerfile": _dockerfile(),
+        "requirements.txt": (PINS / "app-requirements.txt").read_bytes().decode("utf-8"),
+        "main.py": _main(plan),
+        "seed_data.json": _seed(plan),
+    }
