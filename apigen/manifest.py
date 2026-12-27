@@ -1,11 +1,44 @@
 import json
 
 
+def _graphql_manifest(plan, seed_objects):
+    g = plan["graphql"]
+    return {
+        "schema": 1,
+        "seed": plan["seed"],
+        "variant": plan["variant"],
+        "domain": plan["domain"],
+        "protocol": "graphql",
+        "names": dict(plan["names"]),
+        "auth": {
+            "scheme": plan["auth"]["scheme"],
+            "login_path": plan["auth"]["login_path"],
+        },
+        "prefix": "",
+        "routes": [dict(r) for r in plan["routes"]],
+        "users": [
+            {"id": u["id"], "username": u["username"], "password": u["password"], "role": u["role"]}
+            for u in plan["users"]
+        ],
+        "seed_objects": seed_objects,
+        "bugs": [dict(b) for b in plan["bugs"]],
+        "graphql": {
+            "path": g["path"],
+            "introspection": g["introspection"],
+            "depth_limit": g["depth_limit"],
+            "login_query": g["login_query"],
+            "me_query": g["me_query"],
+        },
+    }
+
+
 def build_manifest(plan):
     seed_objects = []
     for res in plan["resources"]:
         for row in res["rows"]:
             seed_objects.append({"resource": res["key"], "id": row["id"], "owner_id": row["owner_id"]})
+    if plan.get("proto") == "graphql":
+        return _graphql_manifest(plan, seed_objects)
     return {
         "schema": 1,
         "seed": plan["seed"],

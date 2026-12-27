@@ -1,7 +1,7 @@
 import datetime
 import hashlib
 
-from . import domains, names as namepool
+from . import domains, gql, names as namepool
 from .prng import Stream
 
 CLASSES = ["bola", "mass_assignment", "data_exposure", "bfla", "no_rate_limit"]
@@ -224,7 +224,9 @@ def _bugs(seed, classes, planted, prefix, drawn, users, resources, admin_routes)
     return bugs
 
 
-def build_plan(seed, fixed=False):
+def build_plan(seed, fixed=False, proto="rest"):
+    if proto not in ("rest", "graphql"):
+        raise ValueError("unknown protocol: %r" % (proto,))
     seed = int(seed)
     domain = domains.DOMAINS[seed % 6]
     drawn = namepool.build_names(seed, domain["key"])
@@ -233,11 +235,40 @@ def build_plan(seed, fixed=False):
     users = _users(seed, drawn)
     resources = _resources(seed, domain, users, drawn["admin_role"])
     admin_routes = _admin_routes(seed, prefix, drawn, resources)
-    routes = _routes(prefix, drawn, resources, admin_routes)
     count = 3 + (seed // 5) % 3
     start = seed % 5
     classes = [CLASSES[(start + i) % 5] for i in range(count)]
     planted = _plant(seed, classes, resources, admin_routes)
+    if proto == "graphql":
+        extra = gql.build(seed, drawn, users, resources, admin_routes, classes, planted)
+        return {
+            "seed": seed,
+            "variant": "fixed" if fixed else "vulnerable",
+            "proto": "graphql",
+            "domain": domain["key"],
+            "prefix": "",
+            "names": drawn,
+            "auth": {
+                "scheme": scheme,
+                "login_path": extra["path"],
+                "jwt_key": hashlib.sha256(("jwtkey:%d" % seed).encode("utf-8")).hexdigest(),
+            },
+            "users": users,
+            "resources": resources,
+            "admin_routes": admin_routes,
+            "routes": extra["routes"],
+            "planted": extra["planted"],
+            "bugs": extra["bugs"],
+            "graphql": {
+                "path": extra["path"],
+                "introspection": extra["introspection"],
+                "depth_limit": extra["depth_limit"],
+                "login_query": extra["login_query"],
+                "me_query": extra["me_query"],
+                "ops": extra["ops"],
+            },
+        }
+    routes = _routes(prefix, drawn, resources, admin_routes)
     bugs = _bugs(seed, classes, planted, prefix, drawn, users, resources, admin_routes)
     return {
         "seed": seed,

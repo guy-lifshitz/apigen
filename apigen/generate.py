@@ -1,22 +1,28 @@
 from pathlib import Path
 
-from . import manifest, planner, render
+from . import manifest, planner, render, render_graphql
 
 
 class OutDirNotEmpty(Exception):
     pass
 
 
-def generate(seed, out, fixed=False):
+def generate(seed, out, fixed=False, proto="rest"):
+    if proto not in ("rest", "graphql"):
+        raise ValueError("unknown protocol: %r" % (proto,))
     target = Path(out)
     if target.exists():
         if not target.is_dir():
             raise OutDirNotEmpty("output path exists and is not a directory: %s" % target)
         if any(target.iterdir()):
             raise OutDirNotEmpty("output directory is not empty: %s" % target)
-    plan = planner.build_plan(seed, fixed)
+    plan = planner.build_plan(seed, fixed, proto)
     files = {"manifest.json": manifest.dumps(manifest.build_manifest(plan))}
-    for rel, text in render.render_app(plan).items():
+    if proto == "graphql":
+        rendered = render_graphql.render_app(plan)
+    else:
+        rendered = render.render_app(plan)
+    for rel, text in rendered.items():
         files["app/" + rel] = text
     target.mkdir(parents=True, exist_ok=True)
     for rel in sorted(files):
