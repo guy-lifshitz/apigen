@@ -1,15 +1,19 @@
 from pathlib import Path
 
-from . import manifest, planner, render, render_graphql, render_grpc
+from . import dbchoice, manifest, planner, render, render_graphql, render_grpc, render_pg
 
 
 class OutDirNotEmpty(Exception):
     pass
 
 
-def generate(seed, out, fixed=False, proto="rest"):
+def generate(seed, out, fixed=False, proto="rest", db="sqlite"):
     if proto not in ("rest", "graphql", "grpc", "mixed"):
         raise ValueError("unknown protocol: %r" % (proto,))
+    if db not in ("sqlite", "postgres", "seed"):
+        raise ValueError("unknown database engine: %r" % (db,))
+    if db == "seed":
+        db = dbchoice.engine_for_seed(seed)
     target = Path(out)
     if target.exists():
         if not target.is_dir():
@@ -20,10 +24,15 @@ def generate(seed, out, fixed=False, proto="rest"):
     files = {"manifest.json": manifest.dumps(manifest.build_manifest(plan))}
     if plan.get("proto") == "graphql" or plan.get("mixed", {}).get("data") == "graphql":
         rendered = render_graphql.render_app(plan)
+        pin = "graphql"
     elif plan.get("proto") == "grpc" or plan.get("mixed", {}).get("data") == "grpc":
         rendered = render_grpc.render_app(plan)
+        pin = "mixed-grpc" if plan.get("proto") == "mixed" else "grpc"
     else:
         rendered = render.render_app(plan)
+        pin = "rest"
+    if db == "postgres":
+        rendered = render_pg.convert(rendered, plan, pin)
     for rel, text in rendered.items():
         files["app/" + rel] = text
     target.mkdir(parents=True, exist_ok=True)

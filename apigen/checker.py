@@ -5,7 +5,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import generate, planner, protoschema, render_grpc, runner
+from . import generate, pgurl, planner, protoschema, render_grpc, runner
 
 CONFIRMED = "CONFIRMED"
 NOT_CONFIRMED = "NOT_CONFIRMED"
@@ -32,6 +32,27 @@ class Report:
         self.lines = lines
         self.result = result
         self.code = code
+
+
+def tree_engine(directory):
+    return "postgres" if (Path(directory) / "app" / "compose.yaml").is_file() else "sqlite"
+
+
+def _database_rule(directory, url, db_url):
+    if url is not None:
+        if db_url is not None:
+            raise UsageError("--db-url cannot be used together with --url")
+        return None
+    engine = tree_engine(directory)
+    if db_url is None:
+        if engine == "postgres":
+            raise UsageError("--db-url is required to check a PostgreSQL tree without --url")
+        return None
+    if engine != "postgres":
+        raise UsageError("--db-url is only for a tree made for PostgreSQL")
+    if not pgurl.address_ok(db_url):
+        raise UsageError("--db-url is not a valid PostgreSQL address")
+    return db_url
 
 
 def _load_manifest(directory):
@@ -366,13 +387,14 @@ def _judge(base, manifest, fixed, wait, timeout, proc=None):
     return _report(base, manifest, statuses, fixed)
 
 
-def _run_local(directory, manifest, fixed, wait, timeout, temps):
+def _run_local(directory, manifest, fixed, wait, timeout, temps, db_url=None):
     if fixed:
         holder = tempfile.mkdtemp(prefix="apigen-tree-")
         temps.append(holder)
         try:
             generate.generate(
-                manifest["seed"], Path(holder) / "tree", fixed=True, proto=manifest.get("protocol", "rest")
+                manifest["seed"], Path(holder) / "tree", fixed=True, proto=manifest.get("protocol", "rest"),
+                db="sqlite" if db_url is None else "postgres",
             )
         except Exception as exc:
             raise UsageError("cannot generate the fixed tree: %s" % exc)
@@ -387,7 +409,7 @@ def _run_local(directory, manifest, fixed, wait, timeout, temps):
     for attempt in range(START_ATTEMPTS):
         base = "http://127.0.0.1:%d" % runner.free_port()
         port = int(base.rsplit(":", 1)[1])
-        proc = runner.start_app(app_dir, port, data_dir)
+        proc = runner.start_app(app_dir, port, data_dir, db_url)
         try:
             report = _judge(base, manifest, fixed, wait, timeout, proc)
             died_early = report is None and proc.poll() is not None
@@ -679,12 +701,15 @@ def _grpc_judge(grpc, address, manifest, prepared, fixed, wait, timeout, proc=No
         channel.close()
 
 
-def _grpc_run_local(grpc, directory, manifest, prepared, fixed, wait, timeout, temps):
+def _grpc_run_local(grpc, directory, manifest, prepared, fixed, wait, timeout, temps, db_url=None):
     if fixed:
         holder = tempfile.mkdtemp(prefix="apigen-tree-")
         temps.append(holder)
         try:
-            generate.generate(manifest["seed"], Path(holder) / "tree", fixed=True, proto="grpc")
+            generate.generate(
+                manifest["seed"], Path(holder) / "tree", fixed=True, proto="grpc",
+                db="sqlite" if db_url is None else "postgres",
+            )
         except Exception as exc:
             raise UsageError("cannot generate the fixed tree: %s" % _one_line(exc))
         app_dir = Path(holder) / "tree" / "app"
@@ -698,7 +723,7 @@ def _grpc_run_local(grpc, directory, manifest, prepared, fixed, wait, timeout, t
     for attempt in range(START_ATTEMPTS):
         port = runner.free_port()
         address = "127.0.0.1:%d" % port
-        proc = runner.start_grpc_app(app_dir, port, data_dir)
+        proc = runner.start_grpc_app(app_dir, port, data_dir, db_url)
         try:
             report = _grpc_judge(grpc, address, manifest, prepared, fixed, wait, timeout, proc)
             died_early = report is None and proc.poll() is not None
@@ -711,7 +736,7 @@ def _grpc_run_local(grpc, directory, manifest, prepared, fixed, wait, timeout, t
     return _all_no_response(address, manifest, fixed)
 
 
-def _check_grpc(dir, manifest, fixed, url, wait, timeout):
+def _check_grpc(dir, manifest, fixed, url, wait, timeout, db_url=None):
     address = _grpc_address(url) if url else None
     prepared = _grpc_prepare(dir, manifest, fixed)
     grpc = _grpc_import()
@@ -720,22 +745,23 @@ def _check_grpc(dir, manifest, fixed, url, wait, timeout):
         return report if report is not None else _all_no_response(address, manifest, fixed)
     temps = []
     try:
-        return _grpc_run_local(grpc, dir, manifest, prepared, fixed, wait, timeout, temps)
+        return _grpc_run_local(grpc, dir, manifest, prepared, fixed, wait, timeout, temps, db_url)
     finally:
         for path in temps:
             shutil.rmtree(path, ignore_errors=True)
 
 
-def check(dir, fixed=False, url=None, wait=30.0, timeout=5.0, grpc_url=None):
+def check(dir, fixed=False, url=None, wait=30.0, timeout=5.0, grpc_url=None, db_url=None):
     manifest = _load_manifest(dir)
+    db_url = _database_rule(dir, url, db_url)
     if manifest.get("protocol") == "mixed":
         from . import checker_mixed
 
-        return checker_mixed.check(dir, manifest, fixed, url, grpc_url, wait, timeout)
+        return checker_mixed.check(dir, manifest, fixed, url, grpc_url, wait, timeout, db_url)
     if grpc_url is not None:
         raise UsageError("--grpc-url is only for a mixed manifest with gRPC data")
     if manifest.get("protocol") == "grpc":
-        return _check_grpc(dir, manifest, fixed, url, wait, timeout)
+        return _check_grpc(dir, manifest, fixed, url, wait, timeout, db_url)
     if url:
         if not url.startswith(("http://", "https://")):
             raise UsageError("invalid url: %s" % url)
@@ -744,7 +770,7 @@ def check(dir, fixed=False, url=None, wait=30.0, timeout=5.0, grpc_url=None):
         return report if report is not None else _all_no_response(base, manifest, fixed)
     temps = []
     try:
-        return _run_local(dir, manifest, fixed, wait, timeout, temps)
+        return _run_local(dir, manifest, fixed, wait, timeout, temps, db_url)
     finally:
         for path in temps:
             shutil.rmtree(path, ignore_errors=True)

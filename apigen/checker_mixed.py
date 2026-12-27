@@ -182,13 +182,16 @@ def _judge(grpc, base, address, manifest, prepared, fixed, wait, timeout, proc=N
     return checker._report(_target(base, address), manifest, statuses, fixed), ready
 
 
-def _run_local(grpc, directory, manifest, prepared, fixed, wait, timeout, temps):
+def _run_local(grpc, directory, manifest, prepared, fixed, wait, timeout, temps, db_url=None):
     data = manifest["mixed"]["data"]
     if fixed:
         holder = tempfile.mkdtemp(prefix="apigen-tree-")
         temps.append(holder)
         try:
-            generate.generate(manifest["seed"], Path(holder) / "tree", fixed=True, proto="mixed")
+            generate.generate(
+                manifest["seed"], Path(holder) / "tree", fixed=True, proto="mixed",
+                db="sqlite" if db_url is None else "postgres",
+            )
         except Exception as exc:
             raise UsageError("cannot generate the fixed tree: %s" % checker._one_line(exc))
         app_dir = Path(holder) / "tree" / "app"
@@ -207,9 +210,9 @@ def _run_local(grpc, directory, manifest, prepared, fixed, wait, timeout, temps)
             while grpc_port == port:
                 grpc_port = runner.free_port()
             address = "127.0.0.1:%d" % grpc_port
-            proc = runner.start_mixed_grpc_app(app_dir, port, grpc_port, data_dir)
+            proc = runner.start_mixed_grpc_app(app_dir, port, grpc_port, data_dir, db_url)
         else:
-            proc = runner.start_app(app_dir, port, data_dir)
+            proc = runner.start_app(app_dir, port, data_dir, db_url)
         base = "http://127.0.0.1:%d" % port
         try:
             report, ready = _judge(grpc, base, address, manifest, prepared, fixed, wait, timeout, proc)
@@ -221,7 +224,7 @@ def _run_local(grpc, directory, manifest, prepared, fixed, wait, timeout, temps)
     return report
 
 
-def check(directory, manifest, fixed, url, grpc_url, wait, timeout):
+def check(directory, manifest, fixed, url, grpc_url, wait, timeout, db_url=None):
     data = _validate(manifest)
     base, address = _targets(data, url, grpc_url)
     prepared = None
@@ -234,7 +237,7 @@ def check(directory, manifest, fixed, url, grpc_url, wait, timeout):
         return report
     temps = []
     try:
-        return _run_local(grpc, directory, manifest, prepared, fixed, wait, timeout, temps)
+        return _run_local(grpc, directory, manifest, prepared, fixed, wait, timeout, temps, db_url)
     finally:
         for path in temps:
             shutil.rmtree(path, ignore_errors=True)

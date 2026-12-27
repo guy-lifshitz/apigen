@@ -164,6 +164,109 @@ def _run_docker_check(proto):
             _docker("rmi", name, timeout=120)
 
 
+# ---------------------------------------------------------------- compose with the PostgreSQL engine
+
+
+def _compose(name, compose_file, *args, timeout=900):
+    return _docker("compose", "-p", name, "-f", str(compose_file), *args, timeout=timeout)
+
+
+def _require_docker():
+    try:
+        info = _docker("info", timeout=60)
+        ok = info.returncode == 0
+        detail = (info.stderr or info.stdout)[-500:]
+    except (OSError, subprocess.SubprocessError) as exc:
+        ok = False
+        detail = repr(exc)
+    if not ok:
+        pytest.fail(f"docker is unreachable (DOCKER_HOST={os.environ.get('DOCKER_HOST')!r}): {detail}")
+
+
+def _compose_host_port(name, compose_file, service, container_port):
+    res = _compose(name, compose_file, "port", service, str(container_port), timeout=60)
+    if res.returncode != 0:
+        return None
+    for line in res.stdout.splitlines():
+        line = line.strip()
+        if line.startswith("127.0.0.1:"):
+            return int(line.rsplit(":", 1)[1])
+    return None
+
+
+def _compose_check(proto, seed, tag):
+    """Bring up the application and its PostgreSQL service with compose, wait until it answers, check it from
+    outside with `apigen check --url`, confirm that the database has no published port, and always remove the
+    project, its volumes and the images it built."""
+    _require_docker()
+    name = f"apigen-pg-{tag}-{os.getpid()}"
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "gen"
+        res = support.run_cli("new", "--seed", str(seed), "--out", out, "--proto", proto, "--db", "postgres")
+        assert res.returncode == 0, f"generation failed rc={res.returncode}: {res.stderr}"
+        compose_file = out / "app" / "compose.yaml"
+        assert compose_file.is_file(), "app/compose.yaml missing"
+        manifest = support.read_manifest(out)
+        grpc_data = proto == "mixed" and manifest["mixed"]["data"] == "grpc"
+        try:
+            up = _compose(name, compose_file, "up", "-d", "--build")
+            assert up.returncode == 0, f"compose up failed:\n{up.stdout[-1500:]}\n{up.stderr[-1500:]}"
+            t0 = time.monotonic()
+            port = None
+            status = 0
+            while True:
+                if port is None:
+                    port = _compose_host_port(name, compose_file, "app", 8000)
+                if port is not None:
+                    status, _ = support.http("GET", f"http://127.0.0.1:{port}/health", timeout=2)
+                    if status == 200:
+                        break
+                state = _compose(name, compose_file, "ps", "app", "--format", "{{.State}}", timeout=60)
+                assert "exited" not in state.stdout and "dead" not in state.stdout, (
+                    "app container stopped:\n" + _compose(name, compose_file, "logs", "--no-color", "app", timeout=60).stdout[-1500:]
+                )
+                if time.monotonic() - t0 > 90:
+                    break
+                time.sleep(0.5)
+            assert status == 200, f"/health not 200 within 90 s (port={port}, last status={status})"
+
+            argv = ["check", str(out), "--url", f"http://127.0.0.1:{port}", "--wait", "10"]
+            if grpc_data:
+                grpc_port = _compose_host_port(name, compose_file, "app", 50051)
+                assert grpc_port is not None, "gRPC port 50051 is not published on 127.0.0.1"
+                argv += ["--grpc-url", f"127.0.0.1:{grpc_port}"]
+            check = support.run_cli(*argv, timeout=300)
+            assert check.returncode == 0, f"check rc={check.returncode}\n{check.stdout[-800:]}\n{check.stderr[-400:]}"
+            lines = [ln for ln in check.stdout.splitlines() if ln.strip()]
+            bug_lines = [ln for ln in lines if ln.startswith("B")]
+            assert bug_lines and all(ln.endswith(" CONFIRMED") for ln in bug_lines), lines
+            assert lines[-1].startswith("RESULT OK "), lines[-1]
+
+            assert _compose_host_port(name, compose_file, "postgres", 5432) is None, "the database port is published"
+            ports = _compose(name, compose_file, "ps", "postgres", "--format", "{{.Ports}}", timeout=60)
+            assert "->" not in ports.stdout, f"the database publishes a port: {ports.stdout!r}"
+            listing = _docker("ps", "--filter", f"label=com.docker.compose.project={name}", "--format", "{{.Ports}}", timeout=60)
+            assert "0.0.0.0" not in listing.stdout and "[::]" not in listing.stdout, listing.stdout
+            assert "5432->" not in listing.stdout, listing.stdout
+        finally:
+            _compose(name, compose_file, "down", "-v", "--rmi", "local", timeout=300)
+
+
+def test_compose_postgres_rest_seed_comes_up_and_every_error_is_confirmed():
+    """compose up for seed 4 (REST, PostgreSQL): the application answers on a loopback port, `apigen check --url`
+    confirms every error, the database has no published port, and the project is removed afterwards."""
+    _compose_check("rest", 4, "rest")
+
+
+def test_compose_postgres_mixed_grpc_seed_comes_up_and_every_error_is_confirmed():
+    """compose up for seed 0 (mixed with gRPC data, PostgreSQL): both ports are published on the loopback,
+    `apigen check --url --grpc-url` confirms every error, and the project is removed afterwards."""
+    _compose_check("mixed", 0, "mixedgrpc")
+
+
+# ---------------------------------------------------------------- one image per protocol
+
+
 def test_ac16_docker_build_run_health_nonroot_and_no_leaks():
     """AC16 docker build/run of seed 4 (rest)."""
     _run_docker_check("rest")

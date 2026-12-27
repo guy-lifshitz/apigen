@@ -13,12 +13,14 @@ def _parser():
     new.add_argument("--out", required=True)
     new.add_argument("--fixed", action="store_true")
     new.add_argument("--proto", default="rest", help="rest (default), graphql, grpc or mixed")
+    new.add_argument("--db", default="sqlite", help="sqlite (default), postgres or seed")
 
     chk = sub.add_parser("check", help="judge the listed errors against a running application")
     chk.add_argument("dir")
     chk.add_argument("--fixed", action="store_true")
     chk.add_argument("--url")
     chk.add_argument("--grpc-url")
+    chk.add_argument("--db-url")
     chk.add_argument("--wait", type=float, default=30.0)
     chk.add_argument("--timeout", type=float, default=5.0)
     return parser
@@ -28,8 +30,11 @@ def _cmd_new(args):
     if args.proto not in ("rest", "graphql", "grpc", "mixed"):
         sys.stderr.write("error: unknown protocol %r, expected rest, graphql, grpc or mixed\n" % args.proto)
         return 2
+    if args.db not in ("sqlite", "postgres", "seed"):
+        sys.stderr.write("error: unknown database engine %r, expected sqlite, postgres or seed\n" % args.db)
+        return 2
     try:
-        info = generate.generate(args.seed, args.out, args.fixed, args.proto)
+        info = generate.generate(args.seed, args.out, args.fixed, args.proto, args.db)
     except generate.OutDirNotEmpty as exc:
         sys.stderr.write("error: %s\n" % exc)
         return 1
@@ -47,7 +52,7 @@ def _cmd_check(args):
     try:
         report = checker.check(
             args.dir, fixed=args.fixed, url=args.url, wait=args.wait, timeout=args.timeout,
-            grpc_url=args.grpc_url,
+            grpc_url=args.grpc_url, db_url=args.db_url,
         )
     except checker.UsageError as exc:
         sys.stderr.write("error: %s\n" % exc)

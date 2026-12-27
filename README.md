@@ -33,7 +33,7 @@ A GraphQL application uses the same domain, names, users, seed data and common e
 
 Two extra error classes exist for GraphQL: `no_depth_limit` (query depth is not limited) and `rate_limit_per_request` (the login rate limit is counted per HTTP request, not per operation). `no_depth_limit` is always present when `no_rate_limit` is; otherwise the seed decides between `no_depth_limit`, `rate_limit_per_request` or both.
 
-In `manifest.json` the `protocol` field is `graphql`. Every route entry and every error entry carries an `operation` (the GraphQL field name), and the `graphql` field holds `path`, `introspection`, `depth_limit`, `login_query` and `me_query`. `apigen check` reads `protocol` (absent means `rest`; any other value than `rest`, `graphql` or `grpc` is a usage error), logs in with `login_query`, and sends each step as a GraphQL request; a response with errors instead of data is `NOT_CONFIRMED`.
+In `manifest.json` the `protocol` field is `graphql`. Every route entry and every error entry carries an `operation` (the GraphQL field name), and the `graphql` field holds `path`, `introspection`, `depth_limit`, `login_query` and `me_query`. `apigen check` reads `protocol` (absent means `rest`; any other value than `rest`, `graphql`, `grpc` or `mixed` is a usage error), logs in with `login_query`, and sends each step as a GraphQL request; a response with errors instead of data is `NOT_CONFIRMED`.
 
 ## gRPC applications (`--proto grpc`)
 
@@ -59,4 +59,34 @@ In `manifest.json` the `protocol` field is `mixed`. The `mixed` block holds `dat
 
 `apigen check` reads `protocol` and judges rest, graphql, grpc and mixed manifests. For a mixed manifest it signs in over REST for each user, proves the token with the `me` call of the data protocol, then sends every step over its own `protocol`. Without `--url` the application is started locally. With `--url` and GraphQL data only `--url` is used. With gRPC data both `--url` (HTTP base, `http://` or `https://`) and `--grpc-url` (`host:port`) are required; giving one without the other, or `--grpc-url` for any other manifest, is a usage error (exit `2`). The `grpcio` package is needed for gRPC data only. If one listener does not answer, the steps that depend on it are `NO_RESPONSE`, while the other listener is still judged.
 
-Run the tests with `python -m pytest tests --ignore=tests/test_docker.py`; the docker test needs a reachable docker daemon.
+## Database engine (`--db`)
+
+`python -m apigen new --seed 3 --out ./out/p3 --db postgres` generates the same application on PostgreSQL instead of SQLite. The option takes `sqlite`, `postgres` or `seed`; the default is `sqlite`, which gives the same tree as before. With `seed` the engine is drawn from the seed (the vulnerable and the `--fixed` tree of one seed share it). Any other value is a usage error (exit `2`, nothing is written). It works with every `--proto` value, and `manifest.json` is the same for both engines.
+
+A PostgreSQL tree has the same files plus `app/compose.yaml`; the packages are pinned in the matching `apigen/pins/app-requirements-*-postgres.txt` file. The application reads its address only from the environment variable `APP_DATABASE_URL` (`postgresql://user:password@host:port/database`; the short scheme `postgres://` is accepted too). If the variable is missing or not valid the process prints one short line and exits. The application waits up to 30 seconds for the database, then prints one short line and exits with a non-zero code. On every start it creates its tables in the schema `apigen_app` and loads the seed data again; no other table or schema is touched and the database is never dropped.
+
+To run the application together with its database, inside `app/` of the generated tree:
+
+    docker compose -p apigen-p3 up -d --build
+    docker compose -p apigen-p3 port app 8000
+    docker compose -p apigen-p3 down -v --rmi local
+
+The database has no published port; the application is published on `127.0.0.1` only, on a port chosen by Docker (a second one for the gRPC port of a mixed application with gRPC data). The password in `compose.yaml` is for local tests only and is derived from the seed.
+
+Judge a PostgreSQL tree without `--url` with `apigen check`, giving an empty database that you provide (nothing is started for you except the application):
+
+    python -m apigen check ./out/p3 --db-url postgresql://user:password@127.0.0.1:5432/emptydb
+
+`--db-url` is required for a PostgreSQL tree without `--url`, and a usage error (exit `2`) for a SQLite tree, together with `--url`, or when the address is not valid. With `--url` the engine does not matter. With `--fixed` the fixed tree is generated for PostgreSQL and run on that database.
+
+Known differences between the engines, and how the generated application answers them:
+
+- NUL characters: PostgreSQL text cannot hold them, so the application stores NUL as `\0` and reads it back; the answers are the same as with SQLite.
+- Backslash: because of that encoding a backslash is stored doubled and decoded when read; text with a backslash round-trips unchanged and stays distinct from NUL.
+- Integers: values beyond 64 bit are refused by both engines with the generic error; ids above 2^62 are looked up as not found on both.
+- New ids: the next id is the highest id plus one, as in SQLite, so an id freed by deleting the highest row is used again.
+- Database unreachable while the application runs: the call fails with the same generic error a SQLite error gives, without any driver text. This cannot be equal by nature, because SQLite has no server.
+
+## Tests
+
+Run the tests with `python -m pytest tests --ignore=tests/test_docker.py`; the docker test needs a reachable docker daemon. The tests that need a PostgreSQL server use `APIGEN_TEST_PG_URL` (an admin address without password) or the server programs found on `PATH`, and are skipped when there is neither.

@@ -29,10 +29,19 @@ def app_python():
     return sys.executable
 
 
-def start_app(app_dir, port, data_dir):
+def _app_env(data_dir, db_url):
     env = dict(os.environ)
-    env["APP_DATA_DIR"] = str(data_dir)
+    if db_url is None:
+        env["APP_DATA_DIR"] = str(data_dir)
+    else:
+        env.pop("APP_DATA_DIR", None)
+        env["APP_DATABASE_URL"] = db_url
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def start_app(app_dir, port, data_dir, db_url=None):
+    env = _app_env(data_dir, db_url)
     return subprocess.Popen(
         [app_python(), "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(port)],
         cwd=str(app_dir),
@@ -43,10 +52,8 @@ def start_app(app_dir, port, data_dir):
     )
 
 
-def start_grpc_app(app_dir, port, data_dir):
-    env = dict(os.environ)
-    env["APP_DATA_DIR"] = str(data_dir)
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
+def start_grpc_app(app_dir, port, data_dir, db_url=None):
+    env = _app_env(data_dir, db_url)
     return subprocess.Popen(
         [app_python(), "main.py", "--host", "127.0.0.1", "--port", str(port)],
         cwd=str(app_dir),
@@ -57,10 +64,8 @@ def start_grpc_app(app_dir, port, data_dir):
     )
 
 
-def start_mixed_grpc_app(app_dir, port, grpc_port, data_dir):
-    env = dict(os.environ)
-    env["APP_DATA_DIR"] = str(data_dir)
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
+def start_mixed_grpc_app(app_dir, port, grpc_port, data_dir, db_url=None):
+    env = _app_env(data_dir, db_url)
     return subprocess.Popen(
         [
             app_python(), "main.py", "--host", "127.0.0.1",
