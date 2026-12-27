@@ -229,8 +229,9 @@ def test_ac4_users_and_seed_objects_over_seeds_0_59(trees):
         m = trees.manifest(s)
         users = m["users"]
         assert len(users) >= 2, s
-        assert any(u["role"] == "admin" for u in users), s
-        regular = [u for u in users if u["role"] != "admin"]
+        admin_role = support.names(m)["admin_role"]
+        assert any(u["role"] == admin_role for u in users), s
+        regular = [u for u in users if u["role"] != admin_role]
         assert regular, s
         objs = m["seed_objects"]
         resources = {o["resource"] for o in objs}
@@ -305,7 +306,7 @@ def test_ac5_bug_entries_match_manifest_schema(trees):
         assert m["variant"] == "vulnerable"
         assert m["auth"]["scheme"] in ("jwt", "apikey")
         assert isinstance(m["auth"]["login_path"], str) and m["auth"]["login_path"].startswith("/")
-        assert m["prefix"] in ("", "/api", "/v1")
+        assert m["prefix"] in ["", "/api", "/v1", "/v2", "/api/v1", "/api/v2", "/rest", "/svc", "/backend", "/app"]
         routes = {(r["method"], r["path"]) for r in m["routes"]}
         for r in m["routes"]:
             assert set(r) == {"method", "path", "kind", "resource"}
@@ -361,7 +362,8 @@ def test_ac5_repro_contract_per_class_seeds_0_19(trees):
     for s in range(20):
         m = trees.manifest(s)
         prefix = m["prefix"]
-        regs = [u for u in m["users"] if u["role"] != "admin"]
+        nm = support.names(m)
+        regs = [u for u in m["users"] if u["role"] != nm["admin_role"]]
         assert len(regs) >= 3, s
         u1, u2, u3 = regs[0], regs[1], regs[2]
         for b in m["bugs"]:
@@ -383,7 +385,7 @@ def test_ac5_repro_contract_per_class_seeds_0_19(trees):
                         and st["method"] == "GET"
                         and route["kind"] == "get"
                         and _owner_of(m, route["resource"], _obj_id_from_path(st["path"])) == u2["id"]
-                        and exp.get("json_eq", {}).get("owner_id") == u2["id"]
+                        and exp.get("json_eq", {}).get(nm["owner_field"]) == u2["id"]
                     )
                 elif cls == "mass_assignment":
                     body = st.get("json") or {}
@@ -391,18 +393,20 @@ def test_ac5_repro_contract_per_class_seeds_0_19(trees):
                     if route["kind"] == "me_update":
                         ok = (
                             st["as"] == u3["username"] and st["method"] == "PATCH"
-                            and body.get("role") == "admin" and jeq.get("role") == "admin"
+                            and body.get(nm["role_field"]) == nm["admin_role"]
+                            and jeq.get(nm["role_field"]) == nm["admin_role"]
                         )
                     elif route["kind"] == "create":
                         ok = (
                             st["as"] == u3["username"] and st["method"] == "POST"
-                            and body.get("owner_id") == u2["id"] and jeq.get("owner_id") == u2["id"]
+                            and body.get(nm["owner_field"]) == u2["id"]
+                            and jeq.get(nm["owner_field"]) == u2["id"]
                         )
                 elif cls == "data_exposure":
                     keys = exp.get("json_has_keys") or []
                     base_ok = (
                         st["as"] == u1["username"] and st["method"] == "GET"
-                        and keys and set(keys) <= {"password_hash", "internal_id"}
+                        and keys and set(keys) <= {nm["password_hash_field"], nm["internal_field"]}
                     )
                     if route["kind"] == "me_get":
                         ok = bool(base_ok)
@@ -419,7 +423,7 @@ def test_ac5_repro_contract_per_class_seeds_0_19(trees):
                         and st["path"] == m["auth"]["login_path"]
                         and st.get("repeat", 1) >= 30
                         and exp.get("status_in") == [401]
-                        and str((st.get("json") or {}).get("username", "")).startswith("nobody-")
+                        and str((st.get("json") or {}).get(nm["login_user_field"], "")).startswith("nobody-")
                     )
                 if ok:
                     break

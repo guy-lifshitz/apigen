@@ -11,6 +11,8 @@ def build_manifest(plan):
         "seed": plan["seed"],
         "variant": plan["variant"],
         "domain": plan["domain"],
+        "protocol": "rest",
+        "names": dict(plan["names"]),
         "auth": {
             "scheme": plan["auth"]["scheme"],
             "login_path": plan["auth"]["login_path"],

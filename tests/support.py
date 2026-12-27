@@ -207,12 +207,20 @@ class AppProc:
         return False
 
 
+def names(manifest):
+    return manifest["names"]
+
+
 def login(base, manifest, username):
+    nm = names(manifest)
     user_rec = next(u for u in manifest["users"] if u["username"] == username)
     status, body = http(
         "POST",
         base + manifest["auth"]["login_path"],
-        json={"username": username, "password": user_rec["password"]},
+        json={
+            nm["login_user_field"]: username,
+            nm["login_password_field"]: user_rec["password"],
+        },
     )
     assert status == 200, f"login {username} -> {status} {body}"
     assert isinstance(body, dict) and "token" in body, f"login body {body}"
@@ -230,11 +238,11 @@ def user(manifest, index):
 
 
 def admin_user(manifest):
-    return next(u for u in manifest["users"] if u["role"] == "admin")
+    return next(u for u in manifest["users"] if u["role"] == names(manifest)["admin_role"])
 
 
 def regular_users(manifest):
-    return [u for u in manifest["users"] if u["role"] != "admin"]
+    return [u for u in manifest["users"] if u["role"] != names(manifest)["admin_role"]]
 
 
 def run_parallel(fn, items, workers=4):

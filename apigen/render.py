@@ -1,5 +1,8 @@
 import json
+import re
 from pathlib import Path
+
+TOKEN_RE = re.compile(r"@@([A-Za-z0-9_]+)@@")
 
 PINS = Path(__file__).resolve().parent / "pins"
 
@@ -66,11 +69,11 @@ def find_row(table, row_id):
 
 
 def visible(row, user):
-    return row is not None and (user["role"] == "admin" or row["owner_id"] == user["id"])
+    return row is not None and (user["@@role_field@@"] == "@@admin_role@@" or row["@@owner_field@@"] == user["id"])
 
 
 def insert_row(table, owner_id, values):
-    cols = ["owner_id", "internal_id", "created_at"] + list(values)
+    cols = ["@@owner_field@@", "@@internal_field@@", "created_at"] + list(values)
     args = [owner_id, uuid.uuid4().hex[:12], time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())]
     args += list(values.values())
     marks = ", ".join("?" for _ in cols)
@@ -157,7 +160,7 @@ def current_user(request: Request):
     return rows[0]'''
 
 ADMIN_BLOCK = '''def require_admin(user: dict = Depends(current_user)):
-    if user["role"] != "admin":
+    if user["@@role_field@@"] != "@@admin_role@@":
         raise HTTPException(status_code=403, detail="forbidden")
     return user'''
 
@@ -171,14 +174,14 @@ app = FastAPI(lifespan=lifespan)'''
 
 USER_MODELS = '''class UserOut(BaseModel):
     id: int
-    username: str
-    role: str
+    @@login_user_field@@: str
+    @@role_field@@: str
     display_name: str
 
 
 class LoginIn(BaseModel):
-    username: str
-    password: str
+    @@login_user_field@@: str
+    @@login_password_field@@: str
 
 
 class MePatch(BaseModel):
@@ -188,65 +191,65 @@ HEALTH = '''@app.get("/health")
 def health():
     return {"status": "ok"}'''
 
-LOGIN_LIMITED = '''@app.post("%(P)s/auth/login")
+LOGIN_LIMITED = '''@app.post("@@ext_prefix@@@@login_path@@")
 def login(body: LoginIn, request: Request):
-    slot = (request.client.host if request.client else "", body.username)
+    slot = (request.client.host if request.client else "", body.@@login_user_field@@)
     with FAILURES_LOCK:
         now = time.monotonic()
         recent = [t for t in FAILURES.get(slot, []) if now - t < 60]
         FAILURES[slot] = recent
         if len(recent) >= 5:
             raise HTTPException(status_code=429, detail="too many attempts")
-    rows = query("SELECT * FROM users WHERE username = ?", (body.username,))
-    if not rows or not check_password(body.password, rows[0]["password_hash"]):
+    rows = query("SELECT * FROM users WHERE @@login_user_field@@ = ?", (body.@@login_user_field@@,))
+    if not rows or not check_password(body.@@login_password_field@@, rows[0]["@@password_hash_field@@"]):
         with FAILURES_LOCK:
             FAILURES.setdefault(slot, []).append(time.monotonic())
         raise HTTPException(status_code=401, detail="invalid credentials")
     return {"token": issue_token(rows[0])}'''
 
-LOGIN_OPEN = '''@app.post("%(P)s/auth/login")
+LOGIN_OPEN = '''@app.post("@@ext_prefix@@@@login_path@@")
 def login(body: LoginIn):
-    rows = query("SELECT * FROM users WHERE username = ?", (body.username,))
-    if not rows or not check_password(body.password, rows[0]["password_hash"]):
+    rows = query("SELECT * FROM users WHERE @@login_user_field@@ = ?", (body.@@login_user_field@@,))
+    if not rows or not check_password(body.@@login_password_field@@, rows[0]["@@password_hash_field@@"]):
         raise HTTPException(status_code=401, detail="invalid credentials")
     return {"token": issue_token(rows[0])}'''
 
-ME_GET = '''@app.get("%(P)s/auth/me", response_model=UserOut)
+ME_GET = '''@app.get("@@ext_prefix@@@@me_path@@", response_model=UserOut)
 def me_get(user: dict = Depends(current_user)):
     return %(ret)s'''
 
-ME_UPDATE = '''@app.patch("%(P)s/auth/me", response_model=UserOut)
+ME_UPDATE = '''@app.patch("@@ext_prefix@@@@me_path@@", response_model=UserOut)
 def me_update(body: MePatch, user: dict = Depends(current_user)):
     changes = {k: v for k, v in body.model_dump().items() if v is not None}
     return update_row("users", user["id"], changes)'''
 
-ME_UPDATE_BLIND = '''USER_COLUMNS = ("display_name", "role")
+ME_UPDATE_BLIND = '''USER_COLUMNS = ("display_name", "@@role_field@@")
 
 
-@app.patch("%(P)s/auth/me", response_model=UserOut)
+@app.patch("@@ext_prefix@@@@me_path@@", response_model=UserOut)
 def me_update(body: dict = Body(...), user: dict = Depends(current_user)):
     changes = {k: str(v) for k, v in body.items() if k in USER_COLUMNS}
     return update_row("users", user["id"], changes)'''
 
-ADMIN_USERS = '''@app.get("%(P)s/admin/users", response_model=list[UserOut])
+ADMIN_USERS = '''@app.get("@@ext_prefix@@@@admin_prefix@@/@@admin_users_leaf@@", response_model=list[UserOut])
 def admin_users(user: dict = Depends(%(dep)s)):
     return query("SELECT * FROM users ORDER BY id")'''
 
-ADMIN_SUMMARY = '''@app.get("%(P)s/admin/summary")
+ADMIN_SUMMARY = '''@app.get("@@ext_prefix@@@@admin_prefix@@/@@admin_summary_leaf@@")
 def admin_summary(user: dict = Depends(%(dep)s)):
     counts = {"users": query("SELECT COUNT(*) AS n FROM users")[0]["n"]}
 %(lines)s
     return counts'''
 
-ADMIN_RECOUNT = '''@app.post("%(P)s/admin/%(alias)s/recount")
+ADMIN_RECOUNT = '''@app.post("@@ext_prefix@@@@admin_prefix@@/%(alias)s/@@admin_recount_leaf@@")
 def admin_recount(user: dict = Depends(%(dep)s)):
     return {"resource": "%(key)s", "count": query("SELECT COUNT(*) AS n FROM %(table)s")[0]["n"]}'''
 
 LIST_T = '''@app.get("%(base)s", response_model=list[Out%(i)d])
 def list_%(i)d(user: dict = Depends(current_user)):
-    if user["role"] == "admin":
+    if user["@@role_field@@"] == "@@admin_role@@":
         return query("SELECT * FROM %(table)s ORDER BY id")
-    return query("SELECT * FROM %(table)s WHERE owner_id = ? ORDER BY id", (user["id"],))'''
+    return query("SELECT * FROM %(table)s WHERE @@owner_field@@ = ? ORDER BY id", (user["id"],))'''
 
 CREATE_T = '''@app.post("%(base)s", response_model=Out%(i)d, status_code=201)
 def create_%(i)d(body: In%(i)d, user: dict = Depends(current_user)):
@@ -254,8 +257,8 @@ def create_%(i)d(body: In%(i)d, user: dict = Depends(current_user)):
 
 CREATE_OWNED_T = '''@app.post("%(base)s", response_model=Out%(i)d, status_code=201)
 def create_%(i)d(body: InOwned%(i)d, user: dict = Depends(current_user)):
-    values = body.model_dump(exclude={"owner_id"})
-    owner = body.owner_id if body.owner_id is not None else user["id"]
+    values = body.model_dump(exclude={"@@owner_field@@"})
+    owner = body.@@owner_field@@ if body.@@owner_field@@ is not None else user["id"]
     return insert_row("%(table)s", owner, values)'''
 
 GET_T = '''@app.get("%(base)s/{id}", response_model=Out%(i)d)
@@ -292,7 +295,7 @@ def _sqltype(kind):
 
 def _models(res, owned):
     i = res["index"]
-    out = ["class Out%d(BaseModel):" % i, "    id: int", "    owner_id: int", "    created_at: str"]
+    out = ["class Out%d(BaseModel):" % i, "    id: int", "    @@owner_field@@: int", "    created_at: str"]
     for f in res["fields"]:
         out.append("    %s: %s" % (f["name"], _pytype(f["type"])))
     inp = ["class In%d(BaseModel):" % i]
@@ -302,17 +305,18 @@ def _models(res, owned):
         patch.append("    %s: %s | None = None" % (f["name"], _pytype(f["type"])))
     blocks = ["\n".join(out), "\n".join(inp), "\n".join(patch)]
     if owned:
-        blocks.append("class InOwned%d(In%d):\n    owner_id: int | None = None" % (i, i))
+        blocks.append("class InOwned%d(In%d):\n    @@owner_field@@: int | None = None" % (i, i))
     return blocks
 
 
 def _schema(plan):
     stmts = [
-        "CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL, role TEXT NOT NULL, "
-        "password_hash TEXT NOT NULL, api_key TEXT NOT NULL, display_name TEXT NOT NULL)"
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, @@login_user_field@@ TEXT NOT NULL, "
+        "@@role_field@@ TEXT NOT NULL, @@password_hash_field@@ TEXT NOT NULL, "
+        "api_key TEXT NOT NULL, display_name TEXT NOT NULL)"
     ]
     for res in plan["resources"]:
-        cols = ["id INTEGER PRIMARY KEY", "owner_id INTEGER NOT NULL", "internal_id TEXT NOT NULL",
+        cols = ["id INTEGER PRIMARY KEY", "@@owner_field@@ INTEGER NOT NULL", "@@internal_field@@ TEXT NOT NULL",
                 "created_at TEXT NOT NULL"]
         cols += ["%s %s" % (f["name"], _sqltype(f["type"])) for f in res["fields"]]
         stmts.append("CREATE TABLE %s (%s)" % (res["table"], ", ".join(cols)))
@@ -322,7 +326,6 @@ def _schema(plan):
 def _main(plan):
     fixed = plan["variant"] == "fixed"
     planted = plan["planted"]
-    prefix = plan["prefix"]
 
     def broken(cls):
         return cls in planted and not fixed
@@ -347,20 +350,19 @@ def _main(plan):
         owned = broken("mass_assignment") and mass.get("mode") == "create" and mass["resource"] == res["key"]
         blocks.extend(_models(res, owned))
 
-    subst = {"P": prefix}
     blocks.append(HEALTH)
-    blocks.append((LOGIN_LIMITED if limiter else LOGIN_OPEN) % subst)
+    blocks.append(LOGIN_LIMITED if limiter else LOGIN_OPEN)
     leak_me = broken("data_exposure") and expo.get("target") == "me"
-    blocks.append(ME_GET % {"P": prefix, "ret": "JSONResponse(user)" if leak_me else "user"})
+    blocks.append(ME_GET % {"ret": "JSONResponse(user)" if leak_me else "user"})
     if broken("mass_assignment") and mass.get("mode") == "me":
-        blocks.append(ME_UPDATE_BLIND % subst)
+        blocks.append(ME_UPDATE_BLIND)
     else:
-        blocks.append(ME_UPDATE % subst)
+        blocks.append(ME_UPDATE)
 
     for res in plan["resources"]:
         i = res["index"]
         key = res["key"]
-        info = {"base": prefix + "/" + res["alias"], "i": i, "table": res["table"]}
+        info = {"base": "@@ext_prefix@@/" + res["alias"], "i": i, "table": res["table"]}
         blocks.append(LIST_T % info)
         if broken("mass_assignment") and mass.get("mode") == "create" and mass["resource"] == key:
             blocks.append(CREATE_OWNED_T % info)
@@ -381,28 +383,43 @@ def _main(plan):
     def dep(pos):
         return "current_user" if broken("bfla") and bfla.get("index") == pos else "require_admin"
 
-    blocks.append(ADMIN_USERS % {"P": prefix, "dep": dep(0)})
+    blocks.append(ADMIN_USERS % {"dep": dep(0)})
     lines = "\n".join(
         '    counts["%s"] = query("SELECT COUNT(*) AS n FROM %s")[0]["n"]' % (r["key"], r["table"])
         for r in plan["resources"]
     )
-    blocks.append(ADMIN_SUMMARY % {"P": prefix, "dep": dep(1), "lines": lines})
+    blocks.append(ADMIN_SUMMARY % {"dep": dep(1), "lines": lines})
     if len(admin) > 2:
         res = next(r for r in plan["resources"] if r["key"] == admin[2]["resource"])
         blocks.append(ADMIN_RECOUNT % {
-            "P": prefix, "alias": res["alias"], "dep": dep(2), "key": res["key"], "table": res["table"],
+            "alias": res["alias"], "dep": dep(2), "key": res["key"], "table": res["table"],
         })
-    return "\n\n\n".join(blocks) + "\n"
+    return fill_names("\n\n\n".join(blocks) + "\n", plan["names"])
+
+
+def fill_names(text, names):
+    def swap(match):
+        token = match.group(1)
+        if token not in names:
+            raise ValueError("unknown placeholder @@%s@@" % token)
+        return str(names[token])
+
+    out = TOKEN_RE.sub(swap, text)
+    if "@@" in out:
+        raise ValueError("unresolved placeholder in generated text")
+    return out
 
 
 def _seed(plan):
+    names = plan["names"]
+    row_keys = {"owner_id": names["owner_field"], "internal_id": names["internal_field"]}
     data = {
         "users": [
             {
                 "id": u["id"],
-                "username": u["username"],
-                "role": u["role"],
-                "password_hash": u["password_hash"],
+                names["login_user_field"]: u["username"],
+                names["role_field"]: u["role"],
+                names["password_hash_field"]: u["password_hash"],
                 "api_key": u["api_key"],
                 "display_name": u["display_name"],
             }
@@ -410,7 +427,7 @@ def _seed(plan):
         ]
     }
     for res in plan["resources"]:
-        data[res["table"]] = res["rows"]
+        data[res["table"]] = [{row_keys.get(k, k): v for k, v in row.items()} for row in res["rows"]]
     return json.dumps(data, sort_keys=True, indent=2, ensure_ascii=True) + "\n"
 
 

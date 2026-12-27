@@ -1,11 +1,11 @@
 import datetime
 import hashlib
 
-from . import domains
+from . import domains, names as namepool
 from .prng import Stream
 
 CLASSES = ["bola", "mass_assignment", "data_exposure", "bfla", "no_rate_limit"]
-PREFIXES = ["", "/api", "/v1"]
+PREFIXES = list(namepool.EXT_PREFIXES)
 NAMES = [
     "mara", "teo", "ines", "bruno", "lena", "oskar", "vera", "hugo",
     "nina", "felix", "rosa", "anton", "ida", "milo", "greta", "pavel",
@@ -17,7 +17,7 @@ def _hash_password(password, salt_hex):
     return "pbkdf2$%s$%s" % (salt_hex, digest.hex())
 
 
-def _users(seed):
+def _users(seed, drawn):
     s = Stream(seed, "users")
     names = s.sample(NAMES, 4)
     users = []
@@ -28,7 +28,7 @@ def _users(seed):
             "id": index + 1,
             "username": name + s.hex(3),
             "password": password,
-            "role": "admin" if index == 0 else "user",
+            "role": drawn["admin_role"] if index == 0 else drawn["user_role"],
             "display_name": name.capitalize(),
             "api_key": "ak-" + s.hex(24),
             "password_hash": _hash_password(password, salt),
@@ -41,7 +41,7 @@ def _date(stream):
     return day.isoformat() + "T00:00:00Z"
 
 
-def _resources(seed, domain, users):
+def _resources(seed, domain, users, admin_role):
     s = Stream(seed, "resources")
     count = 3 + s.below(2)
     picked = s.sample(domain["resources"], count)
@@ -56,7 +56,7 @@ def _resources(seed, domain, users):
         rs = Stream(seed, "rows:" + key)
         rows = []
         for user in users:
-            for _ in range(1 if user["role"] == "admin" else 2):
+            for _ in range(1 if user["role"] == admin_role else 2):
                 row = {
                     "id": len(rows) + 1,
                     "owner_id": user["id"],
@@ -82,12 +82,12 @@ def _route(method, path, kind, resource):
     return {"method": method, "path": path, "kind": kind, "resource": resource}
 
 
-def _routes(prefix, resources, admin_routes):
+def _routes(prefix, drawn, resources, admin_routes):
     routes = [
         _route("GET", "/health", "health", None),
-        _route("POST", prefix + "/auth/login", "login", None),
-        _route("GET", prefix + "/auth/me", "me_get", None),
-        _route("PATCH", prefix + "/auth/me", "me_update", None),
+        _route("POST", prefix + drawn["login_path"], "login", None),
+        _route("GET", prefix + drawn["me_path"], "me_get", None),
+        _route("PATCH", prefix + drawn["me_path"], "me_update", None),
     ]
     for res in resources:
         base = prefix + "/" + res["alias"]
@@ -103,17 +103,18 @@ def _routes(prefix, resources, admin_routes):
     return routes
 
 
-def _admin_routes(seed, prefix, resources):
+def _admin_routes(seed, prefix, drawn, resources):
+    base = prefix + drawn["admin_prefix"] + "/"
     items = [
-        {"method": "GET", "path": prefix + "/admin/users", "resource": None},
-        {"method": "GET", "path": prefix + "/admin/summary", "resource": None},
+        {"method": "GET", "path": base + drawn["admin_users_leaf"], "resource": None},
+        {"method": "GET", "path": base + drawn["admin_summary_leaf"], "resource": None},
     ]
     s = Stream(seed, "recount")
     if s.chance(1, 2):
         res = resources[s.below(len(resources))]
         items.append({
             "method": "POST",
-            "path": prefix + "/admin/" + res["alias"] + "/recount",
+            "path": base + res["alias"] + "/" + drawn["admin_recount_leaf"],
             "resource": res["key"],
         })
     return items
@@ -162,7 +163,7 @@ def _plant(seed, classes, resources, admin_routes):
     return planted
 
 
-def _bugs(seed, classes, planted, prefix, users, resources, admin_routes):
+def _bugs(seed, classes, planted, prefix, drawn, users, resources, admin_routes):
     u1, u2, u3 = users[1], users[2], users[3]
     bugs = []
     for number, cls in enumerate(classes, 1):
@@ -173,44 +174,45 @@ def _bugs(seed, classes, planted, prefix, users, resources, admin_routes):
             path = prefix + "/" + res["alias"] + "/" + str(_row_of(res, u2["id"])["id"])
             method = "GET"
             repro = [_step(u1["username"], "GET", path, None, 1,
-                           {"status_in": [200], "json_eq": {"owner_id": u2["id"]}})]
+                           {"status_in": [200], "json_eq": {drawn["owner_field"]: u2["id"]}})]
         elif cls == "mass_assignment":
             if info["mode"] == "me":
-                route = prefix + "/auth/me"
+                route = prefix + drawn["me_path"]
                 method = "PATCH"
-                repro = [_step(u3["username"], "PATCH", route, {"role": "admin"}, 1,
-                               {"status_in": [200], "json_eq": {"role": "admin"}})]
+                repro = [_step(u3["username"], "PATCH", route, {drawn["role_field"]: drawn["admin_role"]}, 1,
+                               {"status_in": [200], "json_eq": {drawn["role_field"]: drawn["admin_role"]}})]
             else:
                 res = _by_key(resources, info["resource"])
                 route = prefix + "/" + res["alias"]
                 method = "POST"
                 body = {f["name"]: f["values"][0] for f in res["fields"]}
-                body["owner_id"] = u2["id"]
+                body[drawn["owner_field"]] = u2["id"]
                 repro = [_step(u3["username"], "POST", route, body, 1,
-                               {"status_in": [200, 201], "json_eq": {"owner_id": u2["id"]}})]
+                               {"status_in": [200, 201], "json_eq": {drawn["owner_field"]: u2["id"]}})]
         elif cls == "data_exposure":
             if info["target"] == "me":
-                route = prefix + "/auth/me"
+                route = prefix + drawn["me_path"]
                 path = route
-                leaked = "password_hash"
+                exposed = drawn["password_hash_field"]
             else:
                 res = _by_key(resources, info["resource"])
                 route = prefix + "/" + res["alias"] + "/{id}"
                 path = prefix + "/" + res["alias"] + "/" + str(_row_of(res, u1["id"])["id"])
-                leaked = "internal_id"
+                exposed = drawn["internal_field"]
             method = "GET"
             repro = [_step(u1["username"], "GET", path, None, 1,
-                           {"status_in": [200], "json_has_keys": [leaked]})]
+                           {"status_in": [200], "json_has_keys": [exposed]})]
         elif cls == "bfla":
             item = admin_routes[info["index"]]
             route = item["path"]
             method = item["method"]
             repro = [_step(u2["username"], method, route, None, 1, {"status_in": [200, 201, 204]})]
         else:
-            route = prefix + "/auth/login"
+            route = prefix + drawn["login_path"]
             method = "POST"
             name = "nobody-" + Stream(seed, "bug:no_rate_limit:name").hex(8)
-            repro = [_step(None, "POST", route, {"username": name, "password": "x"}, 30,
+            repro = [_step(None, "POST", route,
+                           {drawn["login_user_field"]: name, drawn["login_password_field"]: "x"}, 30,
                            {"status_in": [401]})]
         bugs.append({
             "id": "B%d" % number,
@@ -225,25 +227,27 @@ def _bugs(seed, classes, planted, prefix, users, resources, admin_routes):
 def build_plan(seed, fixed=False):
     seed = int(seed)
     domain = domains.DOMAINS[seed % 6]
-    prefix = Stream(seed, "prefix").choice(PREFIXES)
+    drawn = namepool.build_names(seed, domain["key"])
+    prefix = drawn["ext_prefix"]
     scheme = "jwt" if (seed // 6) % 2 == 0 else "apikey"
-    users = _users(seed)
-    resources = _resources(seed, domain, users)
-    admin_routes = _admin_routes(seed, prefix, resources)
-    routes = _routes(prefix, resources, admin_routes)
+    users = _users(seed, drawn)
+    resources = _resources(seed, domain, users, drawn["admin_role"])
+    admin_routes = _admin_routes(seed, prefix, drawn, resources)
+    routes = _routes(prefix, drawn, resources, admin_routes)
     count = 3 + (seed // 5) % 3
     start = seed % 5
     classes = [CLASSES[(start + i) % 5] for i in range(count)]
     planted = _plant(seed, classes, resources, admin_routes)
-    bugs = _bugs(seed, classes, planted, prefix, users, resources, admin_routes)
+    bugs = _bugs(seed, classes, planted, prefix, drawn, users, resources, admin_routes)
     return {
         "seed": seed,
         "variant": "fixed" if fixed else "vulnerable",
         "domain": domain["key"],
         "prefix": prefix,
+        "names": drawn,
         "auth": {
             "scheme": scheme,
-            "login_path": prefix + "/auth/login",
+            "login_path": prefix + drawn["login_path"],
             "jwt_key": hashlib.sha256(("jwtkey:%d" % seed).encode("utf-8")).hexdigest(),
         },
         "users": users,

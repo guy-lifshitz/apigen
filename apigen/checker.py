@@ -42,6 +42,13 @@ def _load_manifest(directory):
             raise TypeError("auth scheme")
         if not isinstance(data["auth"]["login_path"], str) or not isinstance(data["prefix"], str):
             raise TypeError("paths")
+        if not isinstance(data["names"], dict):
+            raise TypeError("names")
+        for key in ("login_user_field", "login_password_field"):
+            if not isinstance(data["names"][key], str) or not data["names"][key]:
+                raise TypeError(key)
+        if not any(route["kind"] == "me_get" for route in data["routes"]):
+            raise TypeError("no me_get route")
         creds = {}
         for user in data["users"]:
             creds[user["username"]] = user["password"]
@@ -75,7 +82,7 @@ def _me_path(manifest):
     for route in manifest["routes"]:
         if route["kind"] == "me_get":
             return route["path"]
-    return manifest["prefix"] + "/auth/me"
+    raise UsageError("malformed manifest.json: no me_get route")
 
 
 def _used_users(manifest):
@@ -94,13 +101,15 @@ def _precheck(base, manifest, wait, timeout, proc=None):
     creds = {u["username"]: u["password"] for u in manifest["users"]}
     scheme = manifest["auth"]["scheme"]
     tokens = {}
+    user_key = manifest["names"]["login_user_field"]
+    pass_key = manifest["names"]["login_password_field"]
     for name in _used_users(manifest):
         if name not in creds:
             return None
         status, raw = runner.http_request(
             "POST",
             base + manifest["auth"]["login_path"],
-            {"username": name, "password": creds[name]},
+            {user_key: name, pass_key: creds[name]},
             None,
             timeout,
         )

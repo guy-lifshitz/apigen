@@ -31,6 +31,20 @@ AGES = [4, 17, 25, 33, 48, 52, 71, 86]
 KIDS = [6, 7, 8, 9, 10, 11, 12, 13]
 
 
+PROGRESS_WORDS = [
+    "state", "progress", "stage", "phase", "status", "condition",
+    "step", "outcome", "result", "disposition", "situation", "position",
+    "health", "flag", "track", "handling", "treatment", "processing",
+    "workflow", "cycle", "lifecycle", "resolution", "settlement", "queue_state",
+    "review_state", "stage_label", "phase_label", "status_text", "step_name", "progress_note",
+]
+
+
+def _progress(slot):
+    count = len(PROGRESS_WORDS)
+    return [PROGRESS_WORDS[(3 * slot + i) % count] for i in range(6)]
+
+
 def _f(names, kind, values):
     return {"names": names, "type": kind, "values": values}
 
@@ -53,7 +67,7 @@ DOMAINS = [
                 _f(["topic", "reason"], "str", NOTES),
                 _f(["room", "cabin"], "str", LABELS),
                 _f(["duration", "minutes"], "int", [15, 20, 30, 45, 60]),
-                _f(["state", "progress"], "str", STATUS),
+                _f(_progress(0), "str", STATUS),
             ]),
             _r("prescriptions", ["prescriptions", "scripts", "medications"], [
                 _f(["drug", "medicine"], "str", ["amoxil", "ibuprox", "cetrazol", "lorvane", "pentol", "zyrid"]),
@@ -65,13 +79,13 @@ DOMAINS = [
                 _f(["panel", "test_name"], "str", LABELS),
                 _f(["reading", "measurement"], "int", MONEY),
                 _f(["unit_label", "measure"], "str", ["mg", "ml", "mmol", "iu"]),
-                _f(["result_note", "comment"], "str", NOTES),
+                _f(["result_note", "finding"], "str", NOTES),
             ]),
             _r("referrals", ["referrals", "transfers", "handovers"], [
                 _f(["clinic_name", "target"], "str", CITIES),
                 _f(["urgency", "priority"], "int", SMALL),
-                _f(["reason", "summary"], "str", NOTES),
-                _f(["state", "progress"], "str", STATUS),
+                _f(["rationale", "synopsis"], "str", NOTES),
+                _f(_progress(1), "str", STATUS),
             ]),
         ],
     },
@@ -85,10 +99,10 @@ DOMAINS = [
                 _f(["weight", "mass"], "int", QTY),
             ]),
             _r("trips", ["trips", "runs", "journeys"], [
-                _f(["driver", "operator"], "str", PEOPLE),
+                _f(["driver", "chauffeur"], "str", PEOPLE),
                 _f(["stops", "legs"], "int", SMALL),
                 _f(["distance", "km"], "int", MONEY),
-                _f(["state", "progress"], "str", STATUS),
+                _f(_progress(2), "str", STATUS),
             ]),
             _r("vehicles", ["vehicles", "trucks", "fleet"], [
                 _f(["plate", "registration"], "str", ["AB-101", "CD-202", "EF-303", "GH-404", "JK-505", "LM-606"]),
@@ -99,14 +113,14 @@ DOMAINS = [
             _r("depots", ["depots", "hubs", "terminals"], [
                 _f(["site", "location"], "str", CITIES),
                 _f(["docks", "bays"], "int", SMALL),
-                _f(["manager", "lead"], "str", PEOPLE),
+                _f(["custodian", "lead"], "str", PEOPLE),
                 _f(["remark", "memo"], "str", NOTES),
             ]),
             _r("pickups", ["pickups", "collections", "dispatches"], [
-                _f(["customer", "client_name"], "str", PEOPLE),
+                _f(["customer_name", "consignee"], "str", PEOPLE),
                 _f(["timeslot", "period_of_day"], "str", ["morning", "noon", "evening", "night"]),
                 _f(["pieces", "parcel_count"], "int", SMALL),
-                _f(["state", "progress"], "str", STATUS),
+                _f(_progress(3), "str", STATUS),
             ]),
         ],
     },
@@ -128,17 +142,17 @@ DOMAINS = [
             _r("grades", ["grades", "marks", "scores"], [
                 _f(["subject", "topic"], "str", TITLES),
                 _f(["score", "points_awarded"], "int", [40, 55, 62, 70, 78, 85, 93]),
-                _f(["term", "period"], "int", SMALL),
+                _f(["term", "semester"], "int", SMALL),
                 _f(["comment", "feedback"], "str", NOTES),
             ]),
             _r("enrollments", ["enrollments", "registrations", "admissions"], [
                 _f(["course_label", "program"], "str", TITLES),
-                _f(["year", "season"], "int", YEARS),
-                _f(["state", "progress"], "str", STATUS),
+                _f(["intake_year", "starting_year"], "int", YEARS),
+                _f(_progress(4), "str", STATUS),
                 _f(["fee", "tuition"], "int", MONEY),
             ]),
             _r("assignments", ["assignments", "homeworks", "tasks"], [
-                _f(["title", "heading"], "str", TITLES),
+                _f(["caption", "headline"], "str", TITLES),
                 _f(["due_days", "deadline_days"], "int", SMALL),
                 _f(["share", "portion"], "int", [5, 10, 20, 30]),
                 _f(["instructions", "details"], "str", NOTES),
@@ -163,14 +177,14 @@ DOMAINS = [
             _r("receipts", ["receipts", "deliveries", "inbound"], [
                 _f(["supplier", "vendor"], "str", PEOPLE),
                 _f(["lines", "entries"], "int", SMALL),
-                _f(["total", "amount"], "int", MONEY),
-                _f(["state", "progress"], "str", STATUS),
+                _f(["goods_value", "total"], "int", MONEY),
+                _f(_progress(5), "str", STATUS),
             ]),
             _r("picklists", ["picklists", "pick-orders", "picks"], [
                 _f(["picker", "handler"], "str", PEOPLE),
                 _f(["item_count", "pieces"], "int", SMALL),
-                _f(["priority", "urgency"], "int", SMALL),
-                _f(["remark", "memo"], "str", NOTES),
+                _f(["importance", "precedence"], "int", SMALL),
+                _f(["annotation", "picker_note"], "str", NOTES),
             ]),
             _r("stocktakes", ["stocktakes", "audits", "inventories"], [
                 _f(["zone", "area"], "str", LABELS),
@@ -193,19 +207,19 @@ DOMAINS = [
                 _f(["tenant_name", "resident"], "str", PEOPLE),
                 _f(["months", "term"], "int", [6, 12, 18, 24, 36]),
                 _f(["deposit", "bond"], "int", MONEY),
-                _f(["state", "progress"], "str", STATUS),
+                _f(_progress(6), "str", STATUS),
             ]),
             _r("viewings", ["viewings", "showings", "inspections"], [
-                _f(["visitor", "guest"], "str", PEOPLE),
+                _f(["visitor", "caller"], "str", PEOPLE),
                 _f(["slot", "hour"], "int", [9, 10, 11, 14, 15, 16]),
-                _f(["feedback", "impression"], "str", NOTES),
-                _f(["state", "progress"], "str", STATUS),
+                _f(["impression", "opinion"], "str", NOTES),
+                _f(_progress(7), "str", STATUS),
             ]),
             _r("repairs", ["repairs", "tickets", "requests"], [
                 _f(["issue", "problem"], "str", ["leaking tap", "broken lock", "cold radiator", "loose tile", "noisy fan"]),
                 _f(["urgency", "priority"], "int", SMALL),
                 _f(["cost", "estimate"], "int", MONEY),
-                _f(["note", "remark"], "str", NOTES),
+                _f(["note", "details_note"], "str", NOTES),
             ]),
             _r("payments", ["payments", "rents", "installments"], [
                 _f(["payer", "sender"], "str", PEOPLE),
@@ -219,16 +233,16 @@ DOMAINS = [
         "key": "accounting",
         "resources": [
             _r("invoices", ["invoices", "bills", "statements"], [
-                _f(["customer", "client_name"], "str", PEOPLE),
-                _f(["amount", "total"], "int", MONEY),
+                _f(["client_name", "account_holder"], "str", PEOPLE),
+                _f(["amount", "invoice_total"], "int", MONEY),
                 _f(["currency", "unit_code"], "str", ["EUR", "GBP", "CHF", "SEK"]),
-                _f(["state", "progress"], "str", STATUS),
+                _f(_progress(8), "str", STATUS),
             ]),
             _r("expenses", ["expenses", "spendings", "costs"], [
                 _f(["vendor", "payee"], "str", PEOPLE),
                 _f(["category", "group_name"], "str", LABELS),
-                _f(["amount", "sum"], "int", MONEY),
-                _f(["memo", "remark"], "str", NOTES),
+                _f(["spend", "outlay"], "int", MONEY),
+                _f(["memo", "narration"], "str", NOTES),
             ]),
             _r("ledgers", ["ledgers", "journals", "books"], [
                 _f(["account", "heading"], "str", LABELS),
@@ -244,10 +258,36 @@ DOMAINS = [
             ]),
             _r("filings", ["filings", "declarations", "returns"], [
                 _f(["form_code", "template"], "str", ["F-1", "F-2", "F-3", "F-9"]),
-                _f(["year", "season"], "int", YEARS),
+                _f(["filing_year", "tax_year"], "int", YEARS),
                 _f(["due_day", "deadline"], "int", [5, 10, 15, 20, 28]),
-                _f(["state", "progress"], "str", STATUS),
+                _f(_progress(9), "str", STATUS),
             ]),
         ],
     },
 ]
+
+
+def _domain(key):
+    for domain in DOMAINS:
+        if domain["key"] == key:
+            return domain
+    raise KeyError(key)
+
+
+def alias_candidates(key):
+    out = []
+    for res in _domain(key)["resources"]:
+        for alias in res["plurals"]:
+            if alias not in out:
+                out.append(alias)
+    return out
+
+
+def field_candidates(key):
+    out = []
+    for res in _domain(key)["resources"]:
+        for spec in res["fields"]:
+            for name in spec["names"]:
+                if name not in out:
+                    out.append(name)
+    return out

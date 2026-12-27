@@ -74,7 +74,10 @@ class _Stub:
 
 
 class _PreconditionStub:
-    def __init__(self, login_path, me_path, usernames):
+    def __init__(self, login_path, me_path, usernames, nm):
+        user_key = nm["login_user_field"]
+        me_body = json.dumps({"id": 1, nm["role_field"]: nm["user_role"]}).encode()
+
         class H(BaseHTTPRequestHandler):
             def _serve(self):
                 n = int(self.headers.get("Content-Length") or 0)
@@ -84,7 +87,7 @@ class _PreconditionStub:
                     status, body = 200, b'{"status":"ok"}'
                 elif self.command == "POST" and path == login_path:
                     try:
-                        who = json.loads(raw).get("username")
+                        who = json.loads(raw).get(user_key)
                     except Exception:
                         who = None
                     if who in usernames:
@@ -92,7 +95,7 @@ class _PreconditionStub:
                     else:
                         status, body = 500, b'{"detail":"boom"}'
                 elif self.command == "GET" and path == me_path:
-                    status, body = 200, b'{"id":1,"role":"user"}'
+                    status, body = 200, me_body
                 else:
                     status, body = 500, b'{"detail":"boom"}'
                 self.send_response(status)
@@ -224,12 +227,13 @@ def test_ac14_stub_passes_precondition_then_500_everywhere_else(tmp_path):
     _gen_ok(3, d)
     m = support.read_manifest(d)
     me_path = next(r["path"] for r in m["routes"] if r["kind"] == "me_get")
-    names = {u["username"] for u in m["users"]}
-    with _PreconditionStub(m["auth"]["login_path"], me_path, names) as stub:
+    usernames = {u["username"] for u in m["users"]}
+    nm = support.names(m)
+    with _PreconditionStub(m["auth"]["login_path"], me_path, usernames, nm) as stub:
         r = support.run_cli("check", d, "--url", stub.base, "--wait", "2")
     _assert_all_no_response(r, len(m["bugs"]))
     r2 = None
-    with _PreconditionStub(m["auth"]["login_path"], me_path, names) as stub:
+    with _PreconditionStub(m["auth"]["login_path"], me_path, usernames, nm) as stub:
         r2 = support.run_cli("check", d, "--fixed", "--url", stub.base, "--wait", "2")
     _assert_all_no_response(r2, len(m["bugs"]))
 

@@ -101,7 +101,7 @@ def _route_of(manifest, bug):
     return None
 
 
-def _create_body(spec, path):
+def _create_body(spec, path, owner_field):
     item = None
     for key, val in spec.get("paths", {}).items():
         if _norm(key) == _norm(path):
@@ -113,7 +113,7 @@ def _create_body(spec, path):
         schema = spec["components"]["schemas"][schema["$ref"].split("/")[-1]]
     body = {}
     for name, ps in schema.get("properties", {}).items():
-        if name in ("owner_id", "id", "role"):
+        if name in (owner_field, "id"):
             continue
         t = ps.get("type")
         if t is None and "anyOf" in ps:
@@ -155,6 +155,7 @@ def _ac10_seed(seed):
                         f"seed {seed}: openapi extra={sorted(got - want)} missing={sorted(want - got)}"
                     )
 
+            nm = support.names(m)
             me_path = next(r["path"] for r in m["routes"] if r["kind"] == "me_get")
             bad_token = "invalid.token.value" if m["auth"]["scheme"] == "jwt" else "wrong-key-value"
             for u in m["users"]:
@@ -163,7 +164,7 @@ def _ac10_seed(seed):
                 st, body = support.http("GET", base + me_path, headers=hdr)
                 if st != 200:
                     errs.append(f"seed {seed}: me {u['username']} -> {st}")
-                elif not isinstance(body, dict) or body.get("role") != u["role"]:
+                elif not isinstance(body, dict) or body.get(nm["role_field"]) != u["role"]:
                     errs.append(f"seed {seed}: me role {u['username']} body={body}")
                 st, _ = support.http("GET", base + me_path)
                 if st != 401:
@@ -176,14 +177,17 @@ def _ac10_seed(seed):
                 st, _ = support.http(
                     "POST",
                     base + m["auth"]["login_path"],
-                    json={"username": u["username"], "password": u["password"] + "-wrong"},
+                    json={
+                        nm["login_user_field"]: u["username"],
+                        nm["login_password_field"]: u["password"] + "-wrong",
+                    },
                 )
                 if st != 401:
                     errs.append(f"seed {seed}: bad password -> {st}")
             adm = support.admin_user(m)
             tok = support.login(base, m, adm["username"])
             st, body = support.http("GET", base + me_path, headers=support.auth_headers(m, tok))
-            if st != 200 or not isinstance(body, dict) or body.get("role") != "admin":
+            if st != 200 or not isinstance(body, dict) or body.get(nm["role_field"]) != nm["admin_role"]:
                 errs.append(f"seed {seed}: admin role {st} {body}")
 
             if m["auth"]["scheme"] == "jwt":
@@ -258,6 +262,7 @@ def _ac11_seed(seed):
     errs = []
     with tempfile.TemporaryDirectory() as root:
         out, m = _generate(seed, root)
+        nm = support.names(m)
         classes = {b["class"]: b for b in m["bugs"]}
         regs = support.regular_users(m)
         u1, u2 = regs[0], regs[1]
@@ -319,14 +324,14 @@ def _ac11_seed(seed):
                 if not sibs:
                     errs.append(f"seed {seed}: mass_assignment has no sibling create route")
                 for r in sibs:
-                    body = _create_body(spec, r["path"])
-                    body["owner_id"] = u2["id"]
+                    body = _create_body(spec, r["path"], nm["owner_field"])
+                    body[nm["owner_field"]] = u2["id"]
                     st, resp = support.http("POST", base + r["path"], json=body, headers=h1)
                     if st not in (200, 201) or not isinstance(resp, dict):
                         errs.append(f"seed {seed}: create sibling {r['path']} -> {st} {resp}")
-                    elif resp.get("owner_id") != u1["id"]:
+                    elif resp.get(nm["owner_field"]) != u1["id"]:
                         errs.append(
-                            f"seed {seed}: create sibling {r['path']} owner_id={resp.get('owner_id')}"
+                            f"seed {seed}: create sibling {r['path']} owner={resp.get(nm['owner_field'])}"
                         )
 
             if "data_exposure" in classes:
@@ -350,7 +355,7 @@ def _ac11_seed(seed):
                     )
                     if st != 200 or not isinstance(resp, dict):
                         errs.append(f"seed {seed}: exposure sibling {r['path']} -> {st}")
-                    elif "password_hash" in resp or "internal_id" in resp:
+                    elif nm["password_hash_field"] in resp or nm["internal_field"] in resp:
                         errs.append(f"seed {seed}: exposure sibling {r['path']} leaks key")
 
             if "no_rate_limit" not in classes:
@@ -358,7 +363,9 @@ def _ac11_seed(seed):
 
                 def bad(name):
                     st, _ = support.http(
-                        "POST", base + login_path, json={"username": name, "password": "x"}
+                        "POST",
+                        base + login_path,
+                        json={nm["login_user_field"]: name, nm["login_password_field"]: "x"},
                     )
                     return st
 
@@ -375,7 +382,10 @@ def _ac11_seed(seed):
                 st, body = support.http(
                     "POST",
                     base + login_path,
-                    json={"username": u2["username"], "password": u2["password"]},
+                    json={
+                        nm["login_user_field"]: u2["username"],
+                        nm["login_password_field"]: u2["password"],
+                    },
                 )
                 if st != 200:
                     errs.append(f"seed {seed}: good login of a real user after failures -> {st}")
@@ -396,10 +406,10 @@ def _ac11_seed(seed):
                     got = {x.get("id") for x in rows if isinstance(x, dict)}
                     if not want <= got:
                         errs.append(f"seed {seed}: list {r['path']} as {who} misses {sorted(want - got)}")
-                    if who == "u1" and any(x.get("owner_id") != u1["id"] for x in rows):
+                    if who == "u1" and any(x.get(nm["owner_field"]) != u1["id"] for x in rows):
                         errs.append(f"seed {seed}: list {r['path']} shows foreign rows to u1")
                     if who == "admin":
-                        owners = {x.get("owner_id") for x in rows if isinstance(x, dict)}
+                        owners = {x.get(nm["owner_field"]) for x in rows if isinstance(x, dict)}
                         if not {u1["id"], u2["id"]} <= owners:
                             errs.append(f"seed {seed}: admin list {r['path']} owners {owners}")
 
@@ -526,6 +536,7 @@ def _ac12_seed(seed):
 
 def _ac12_legit(seed, base, fm, toks):
     errs = []
+    nm = support.names(fm)
     regs = support.regular_users(fm)
     u1, u2, u3 = regs[0], regs[1], regs[2]
     adm = support.admin_user(fm)
@@ -550,7 +561,7 @@ def _ac12_legit(seed, base, fm, toks):
             st, body = support.http(
                 "GET", base + _fill(b["route"], tgt[0]["id"]), headers=hdr[u2["username"]]
             )
-            if st != 200 or not isinstance(body, dict) or body.get("owner_id") != u2["id"]:
+            if st != 200 or not isinstance(body, dict) or body.get(nm["owner_field"]) != u2["id"]:
                 errs.append(f"seed {seed}: fixed bola owner access -> {st} {body}")
         elif cls == "bfla":
             st, _ = support.http(
@@ -566,25 +577,31 @@ def _ac12_legit(seed, base, fm, toks):
         elif cls == "mass_assignment":
             if route["kind"] == "me_update":
                 st, body = support.http(
-                    "PATCH", base + step["path"], json={"role": "admin"}, headers=hdr[u3["username"]]
+                    "PATCH",
+                    base + step["path"],
+                    json={nm["role_field"]: nm["admin_role"]},
+                    headers=hdr[u3["username"]],
                 )
-                if st != 200 or not isinstance(body, dict) or body.get("role") != u3["role"]:
+                if st != 200 or not isinstance(body, dict) or body.get(nm["role_field"]) != u3["role"]:
                     errs.append(f"seed {seed}: fixed me_update -> {st} {body}")
                 me_get = next(r["path"] for r in fm["routes"] if r["kind"] == "me_get")
                 st, body = support.http("GET", base + me_get, headers=hdr[u3["username"]])
-                if st != 200 or not isinstance(body, dict) or body.get("role") != u3["role"]:
+                if st != 200 or not isinstance(body, dict) or body.get(nm["role_field"]) != u3["role"]:
                     errs.append(f"seed {seed}: fixed me_update did not persist role unchanged -> {st} {body}")
             else:
                 st, body = support.http(
                     "POST", base + step["path"], json=step.get("json"), headers=hdr[u3["username"]]
                 )
-                if st not in (200, 201) or not isinstance(body, dict) or body.get("owner_id") != u3["id"]:
+                if st not in (200, 201) or not isinstance(body, dict) or body.get(nm["owner_field"]) != u3["id"]:
                     errs.append(f"seed {seed}: fixed create -> {st} {body}")
         elif cls == "no_rate_limit":
             st, body = support.http(
                 "POST",
                 base + fm["auth"]["login_path"],
-                json={"username": u1["username"], "password": u1["password"]},
+                json={
+                    nm["login_user_field"]: u1["username"],
+                    nm["login_password_field"]: u1["password"],
+                },
             )
             if st != 200:
                 errs.append(f"seed {seed}: fixed good login after probe -> {st}")
