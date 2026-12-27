@@ -1,7 +1,7 @@
 import datetime
 import hashlib
 
-from . import domains, gql, names as namepool
+from . import domains, gql, grpc_plan, names as namepool
 from .prng import Stream
 
 CLASSES = ["bola", "mass_assignment", "data_exposure", "bfla", "no_rate_limit"]
@@ -225,7 +225,7 @@ def _bugs(seed, classes, planted, prefix, drawn, users, resources, admin_routes)
 
 
 def build_plan(seed, fixed=False, proto="rest"):
-    if proto not in ("rest", "graphql"):
+    if proto not in ("rest", "graphql", "grpc"):
         raise ValueError("unknown protocol: %r" % (proto,))
     seed = int(seed)
     domain = domains.DOMAINS[seed % 6]
@@ -239,6 +239,37 @@ def build_plan(seed, fixed=False, proto="rest"):
     start = seed % 5
     classes = [CLASSES[(start + i) % 5] for i in range(count)]
     planted = _plant(seed, classes, resources, admin_routes)
+    if proto == "grpc":
+        extra = grpc_plan.build(seed, drawn, users, resources, admin_routes, classes, planted, fixed)
+        return {
+            "seed": seed,
+            "variant": "fixed" if fixed else "vulnerable",
+            "proto": "grpc",
+            "domain": domain["key"],
+            "prefix": "",
+            "names": drawn,
+            "auth": {
+                "scheme": scheme,
+                "login_path": extra["login_method"],
+                "jwt_key": hashlib.sha256(("jwtkey:%d" % seed).encode("utf-8")).hexdigest(),
+            },
+            "users": users,
+            "resources": resources,
+            "admin_routes": admin_routes,
+            "routes": extra["routes"],
+            "planted": planted,
+            "bugs": extra["bugs"],
+            "grpc": {
+                "package": extra["package"],
+                "reflection": extra["reflection"],
+                "stream_resource": extra["stream_resource"],
+                "login_method": extra["login_method"],
+                "me_method": extra["me_method"],
+                "stream_method": extra["stream_method"],
+                "messages": extra["messages"],
+                "services": extra["services"],
+            },
+        }
     if proto == "graphql":
         extra = gql.build(seed, drawn, users, resources, admin_routes, classes, planted)
         return {

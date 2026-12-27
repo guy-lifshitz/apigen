@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from . import manifest, planner, render, render_graphql
+from . import manifest, planner, render, render_graphql, render_grpc
 
 
 class OutDirNotEmpty(Exception):
@@ -8,7 +8,7 @@ class OutDirNotEmpty(Exception):
 
 
 def generate(seed, out, fixed=False, proto="rest"):
-    if proto not in ("rest", "graphql"):
+    if proto not in ("rest", "graphql", "grpc"):
         raise ValueError("unknown protocol: %r" % (proto,))
     target = Path(out)
     if target.exists():
@@ -20,6 +20,8 @@ def generate(seed, out, fixed=False, proto="rest"):
     files = {"manifest.json": manifest.dumps(manifest.build_manifest(plan))}
     if proto == "graphql":
         rendered = render_graphql.render_app(plan)
+    elif proto == "grpc":
+        rendered = render_grpc.render_app(plan)
     else:
         rendered = render.render_app(plan)
     for rel, text in rendered.items():

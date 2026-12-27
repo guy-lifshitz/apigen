@@ -317,9 +317,9 @@ def test_ac1_proto_graphql_writes_manifest_and_app_with_summary_line(tmp_path):
         )
 
 
-@pytest.mark.parametrize("value", ["grpc", "mixed", "REST", ""], ids=["grpc", "mixed", "upper", "empty"])
+@pytest.mark.parametrize("value", ["GRPC", "mixed", "REST", ""], ids=["grpc_upper", "mixed", "upper", "empty"])
 def test_ac1_other_proto_values_are_usage_errors(tmp_path, value):
-    """grpc, mixed, REST and the empty value give exit 2, a message on stderr and no output directory."""
+    """GRPC, mixed, REST and the empty value give exit 2, a message on stderr and no output directory."""
     ok = _cli_new(3, tmp_path / "ok", proto="graphql")
     assert ok.returncode == 0, ok.stderr[-300:]
     out = tmp_path / "bad"

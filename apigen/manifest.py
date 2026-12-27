@@ -32,6 +32,41 @@ def _graphql_manifest(plan, seed_objects):
     }
 
 
+def _grpc_manifest(plan, seed_objects):
+    g = plan["grpc"]
+    return {
+        "schema": 1,
+        "seed": plan["seed"],
+        "variant": plan["variant"],
+        "domain": plan["domain"],
+        "protocol": "grpc",
+        "names": dict(plan["names"]),
+        "auth": {
+            "scheme": plan["auth"]["scheme"],
+            "login_path": plan["auth"]["login_path"],
+        },
+        "prefix": "",
+        "routes": [
+            {"method": r["method"], "path": r["path"], "kind": r["kind"], "resource": r["resource"]}
+            for r in plan["routes"]
+        ],
+        "users": [
+            {"id": u["id"], "username": u["username"], "password": u["password"], "role": u["role"]}
+            for u in plan["users"]
+        ],
+        "seed_objects": seed_objects,
+        "bugs": [dict(b) for b in plan["bugs"]],
+        "grpc": {
+            "package": g["package"],
+            "proto_file": "app/service.proto",
+            "reflection": g["reflection"],
+            "login_method": g["login_method"],
+            "me_method": g["me_method"],
+            "stream_method": g["stream_method"],
+        },
+    }
+
+
 def build_manifest(plan):
     seed_objects = []
     for res in plan["resources"]:
@@ -39,6 +74,8 @@ def build_manifest(plan):
             seed_objects.append({"resource": res["key"], "id": row["id"], "owner_id": row["owner_id"]})
     if plan.get("proto") == "graphql":
         return _graphql_manifest(plan, seed_objects)
+    if plan.get("proto") == "grpc":
+        return _grpc_manifest(plan, seed_objects)
     return {
         "schema": 1,
         "seed": plan["seed"],

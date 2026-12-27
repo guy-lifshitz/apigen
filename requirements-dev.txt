@@ -5,12 +5,17 @@ click==8.5.1
 cross-web==0.9.0
 fastapi==0.168.5
 graphql-core==3.3.2
+grpcio==1.86.1
+grpcio-health-checking==1.86.1
+grpcio-reflection==1.86.1
+grpcio-tools==1.86.1
 h11==0.16.0
 idna==3.22
 iniconfig==2.3.1
 opentelemetry-api==1.46.2
 packaging==26.4
 pluggy==1.7.0
+protobuf==7.37.1
 pydantic==2.14.4
 pydantic-core==2.50.5
 pygments==2.21.1

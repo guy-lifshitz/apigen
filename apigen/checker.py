@@ -1,14 +1,26 @@
 import json
+import re
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
-from . import generate, runner
+from . import generate, planner, protoschema, render_grpc, runner
 
 CONFIRMED = "CONFIRMED"
 NOT_CONFIRMED = "NOT_CONFIRMED"
 NO_RESPONSE = "NO_RESPONSE"
 START_ATTEMPTS = 3
+HEALTH_PATH = "/grpc.health.v1.Health/Check"
+SERVING = b"\x08\x01"
+ADDRESS_RE = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+):([0-9]{1,5})")
+CHANNEL_OPTIONS = (
+    ("grpc.enable_http_proxy", 0),
+    ("grpc.initial_reconnect_backoff_ms", 100),
+    ("grpc.min_reconnect_backoff_ms", 100),
+    ("grpc.max_reconnect_backoff_ms", 500),
+)
+UNANSWERED = ("UNAVAILABLE", "DEADLINE_EXCEEDED", "INTERNAL", "UNKNOWN")
 
 
 class UsageError(Exception):
@@ -48,9 +60,14 @@ def _load_manifest(directory):
             if not isinstance(data["names"][key], str) or not data["names"][key]:
                 raise TypeError(key)
         if "protocol" in data and (
-            not isinstance(data["protocol"], str) or data["protocol"] not in ("rest", "graphql")
+            not isinstance(data["protocol"], str) or data["protocol"] not in ("rest", "graphql", "grpc")
         ):
             raise UsageError("unsupported protocol in manifest.json: %r" % (data["protocol"],))
+        if data.get("protocol") == "grpc":
+            block = data["grpc"]
+            for key in ("proto_file", "login_method", "me_method"):
+                if not isinstance(block[key], str):
+                    raise TypeError("grpc " + key)
         if data.get("protocol") == "graphql":
             block = data["graphql"]
             for key in ("path", "login_query", "me_query"):
@@ -382,8 +399,336 @@ def _run_local(directory, manifest, fixed, wait, timeout, temps):
     return _all_no_response(base, manifest, fixed)
 
 
+def _one_line(text):
+    return " ".join(str(text).split())
+
+
+def _grpc_address(url):
+    found = ADDRESS_RE.fullmatch(url)
+    if found is None or not 1 <= int(found.group(2)) <= 65535:
+        raise UsageError("invalid address, expected host:port: %s" % _one_line(url))
+    return url
+
+
+def _grpc_table(model):
+    table = {HEALTH_PATH: None}
+    for service in model["services"]:
+        for method in service["methods"]:
+            table["/%s.%s/%s" % (model["package"], service["name"], method["name"])] = method
+    return table
+
+
+def _grpc_method(table, path):
+    method = table.get(path) if isinstance(path, str) else None
+    if method is None:
+        raise UsageError("method not found in the proto file: %s" % _one_line(path))
+    return method
+
+
+def _grpc_built(manifest):
+    seed = manifest.get("seed")
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise UsageError("malformed manifest.json: the seed must be an integer")
+    try:
+        plan = planner.build_plan(seed, False, "grpc")
+        return protoschema.parse(render_grpc._proto(plan["grpc"]))
+    except Exception as exc:
+        raise UsageError("cannot build the application schema from the seed: %s" % _one_line(exc))
+
+
+def _grpc_subset(tree, built):
+    built_table = _grpc_table(built)
+    for path, method in _grpc_table(tree).items():
+        if method is None:
+            continue
+        other = built_table.get(path)
+        if other is None:
+            raise UsageError("the proto file has a method the application does not have: %s" % _one_line(path))
+        for key in ("request", "reply", "server_streaming"):
+            if method[key] != other[key]:
+                raise UsageError("the proto file differs from the application in %s of method %s" % (key, _one_line(path)))
+    built_index = {m["name"]: m for m in built["messages"]}
+    for message in tree["messages"]:
+        other = built_index.get(message["name"])
+        if other is None:
+            raise UsageError("the proto file has a message the application does not have: %s" % _one_line(message["name"]))
+        fields = {f["name"]: f for f in other["fields"]}
+        for field in message["fields"]:
+            want = fields.get(field["name"])
+            if want is None:
+                raise UsageError(
+                    "the proto file has a field the application does not have: %s.%s"
+                    % (_one_line(message["name"]), _one_line(field["name"]))
+                )
+            for key in ("number", "type", "label"):
+                if field[key] != want[key]:
+                    raise UsageError(
+                        "the proto file differs from the application in %s of field %s.%s"
+                        % (key, _one_line(message["name"]), _one_line(field["name"]))
+                    )
+
+
+def _grpc_prepare(directory, manifest, fixed=False):
+    block = manifest["grpc"]
+    path = Path(directory) / block["proto_file"]
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise UsageError("cannot read the proto file %s: %s" % (_one_line(block["proto_file"]), _one_line(exc)))
+    try:
+        model = protoschema.parse(text)
+    except ValueError as exc:
+        raise UsageError("malformed proto file %s: %s" % (_one_line(block["proto_file"]), _one_line(exc)))
+    table = _grpc_table(model)
+    if fixed:
+        built = _grpc_built(manifest)
+        _grpc_subset(model, built)
+        model = built
+    try:
+        for name in (block["login_method"], block["me_method"]):
+            _grpc_method(table, name)
+        for bug in manifest["bugs"]:
+            for step in bug["repro"]:
+                _grpc_method(table, step["path"])
+        table = _grpc_table(model)
+        login = _grpc_method(table, block["login_method"])
+        me = _grpc_method(table, block["me_method"])
+        creds = {u["username"]: u["password"] for u in manifest["users"]}
+        names = manifest["names"]
+        me_payload = protoschema.encode(model, me["request"], {})
+        logins = {}
+        for who in _used_users(manifest):
+            if who in creds:
+                logins[who] = protoschema.encode(
+                    model,
+                    login["request"],
+                    {names["login_user_field"]: who, names["login_password_field"]: creds[who]},
+                )
+        steps = {}
+        for bug in manifest["bugs"]:
+            items = []
+            for step in bug["repro"]:
+                method = _grpc_method(table, step["path"])
+                body = step.get("json")
+                body = {} if body is None else body
+                payload = protoschema.encode(model, method["request"], body)
+                items.append((step, method, payload))
+            steps[bug["id"]] = items
+        prepared = {
+            "model": model,
+            "login": login,
+            "me_payload": me_payload,
+            "logins": logins,
+            "steps": steps,
+        }
+    except ValueError as exc:
+        raise UsageError("request does not fit the proto file: %s" % _one_line(exc))
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise UsageError("malformed manifest.json: %s" % _one_line(exc))
+    return prepared
+
+
+def _grpc_import():
+    try:
+        import grpc
+    except ImportError:
+        raise UsageError("the grpc library is needed to check a gRPC application: install grpcio")
+    return grpc
+
+
+def _grpc_metadata(scheme, token):
+    if token is None:
+        return ()
+    if scheme == "jwt":
+        return (("authorization", "Bearer " + token),)
+    return (("x-api-key", token),)
+
+
+def _grpc_invoke(grpc, channel, path, streaming, payload, metadata, timeout):
+    try:
+        if streaming:
+            replies = list(channel.unary_stream(path)(payload, timeout=timeout, metadata=metadata))
+        else:
+            replies = [channel.unary_unary(path)(payload, timeout=timeout, metadata=metadata)]
+    except grpc.RpcError as err:
+        try:
+            code = err.code()
+            return (code.name if code is not None else "UNKNOWN"), []
+        except Exception:
+            return "UNKNOWN", []
+    except Exception:
+        return "UNKNOWN", []
+    return "OK", replies
+
+
+def _grpc_serving(grpc, address):
+    channel = grpc.insecure_channel(address, options=CHANNEL_OPTIONS)
+    try:
+        return channel.unary_unary(HEALTH_PATH)(b"", timeout=2.0) == SERVING
+    except Exception:
+        return False
+    finally:
+        channel.close()
+
+
+def _grpc_ready(grpc, address, wait, proc=None):
+    deadline = time.monotonic() + max(0.0, float(wait))
+    while True:
+        if proc is not None and proc.poll() is not None:
+            return False
+        if _grpc_serving(grpc, address):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+
+
+def _grpc_tokens(grpc, channel, address, manifest, prepared, timeout):
+    scheme = manifest["auth"]["scheme"]
+    model = prepared["model"]
+    tokens = {}
+    for who in _used_users(manifest):
+        payload = prepared["logins"].get(who)
+        if payload is None:
+            return None
+        status, replies = _grpc_invoke(
+            grpc, channel, manifest["grpc"]["login_method"], False, payload, (), timeout
+        )
+        if status != "OK":
+            return None
+        try:
+            token = protoschema.decode(model, prepared["login"]["reply"], replies[0]).get("token")
+        except ValueError:
+            return None
+        if not isinstance(token, str) or not token:
+            return None
+        status, _ = _grpc_invoke(
+            grpc, channel, manifest["grpc"]["me_method"], False, prepared["me_payload"],
+            _grpc_metadata(scheme, token), timeout,
+        )
+        if status != "OK":
+            return None
+        tokens[who] = token
+    return tokens
+
+
+def _grpc_unmet(expect, values):
+    if "json_has_keys" not in expect and "json_eq" not in expect:
+        return False
+    if not values:
+        return True
+    for value in values:
+        for key in expect.get("json_has_keys") or []:
+            if key not in value:
+                return True
+        for key, want in (expect.get("json_eq") or {}).items():
+            if key not in value or value[key] != want:
+                return True
+    return False
+
+
+def _grpc_run_step(grpc, channel, manifest, prepared, tokens, item, timeout):
+    step, method, payload = item
+    who = step.get("as")
+    if who is not None and who not in tokens:
+        return NO_RESPONSE
+    metadata = _grpc_metadata(manifest["auth"]["scheme"], tokens.get(who) if who is not None else None)
+    expect = step.get("expect") or {}
+    want = expect.get("code", "OK")
+    try:
+        repeat = max(1, int(step.get("repeat", 1) or 1))
+    except (TypeError, ValueError):
+        repeat = 1
+    for _ in range(repeat):
+        status, replies = _grpc_invoke(
+            grpc, channel, step["path"], bool(method["server_streaming"]), payload, metadata, timeout
+        )
+        if status in UNANSWERED:
+            return NO_RESPONSE
+        if status != want:
+            return NOT_CONFIRMED
+        if status == "OK":
+            try:
+                values = [protoschema.decode(prepared["model"], method["reply"], raw) for raw in replies]
+            except ValueError:
+                return NO_RESPONSE
+            if _grpc_unmet(expect, values):
+                return NOT_CONFIRMED
+    return CONFIRMED
+
+
+def _grpc_judge(grpc, address, manifest, prepared, fixed, wait, timeout, proc=None):
+    if not _grpc_ready(grpc, address, wait, proc):
+        return None
+    channel = grpc.insecure_channel(address, options=CHANNEL_OPTIONS)
+    try:
+        tokens = _grpc_tokens(grpc, channel, address, manifest, prepared, timeout)
+        if tokens is None:
+            return None
+        statuses = {}
+        for bug in _ordered(manifest["bugs"]):
+            verdict = CONFIRMED
+            for item in prepared["steps"][bug["id"]]:
+                verdict = _grpc_run_step(grpc, channel, manifest, prepared, tokens, item, timeout)
+                if verdict != CONFIRMED:
+                    break
+            statuses[bug["id"]] = verdict
+        return _report(address, manifest, statuses, fixed)
+    finally:
+        channel.close()
+
+
+def _grpc_run_local(grpc, directory, manifest, prepared, fixed, wait, timeout, temps):
+    if fixed:
+        holder = tempfile.mkdtemp(prefix="apigen-tree-")
+        temps.append(holder)
+        try:
+            generate.generate(manifest["seed"], Path(holder) / "tree", fixed=True, proto="grpc")
+        except Exception as exc:
+            raise UsageError("cannot generate the fixed tree: %s" % _one_line(exc))
+        app_dir = Path(holder) / "tree" / "app"
+    else:
+        app_dir = Path(directory) / "app"
+        if not app_dir.is_dir():
+            raise UsageError("app directory not found in %s" % _one_line(directory))
+    data_dir = tempfile.mkdtemp(prefix="apigen-data-")
+    temps.append(data_dir)
+    address = None
+    for attempt in range(START_ATTEMPTS):
+        port = runner.free_port()
+        address = "127.0.0.1:%d" % port
+        proc = runner.start_grpc_app(app_dir, port, data_dir)
+        try:
+            report = _grpc_judge(grpc, address, manifest, prepared, fixed, wait, timeout, proc)
+            died_early = report is None and proc.poll() is not None
+        finally:
+            runner.stop_app(proc)
+        if report is not None:
+            return report
+        if not died_early:
+            break
+    return _all_no_response(address, manifest, fixed)
+
+
+def _check_grpc(dir, manifest, fixed, url, wait, timeout):
+    address = _grpc_address(url) if url else None
+    prepared = _grpc_prepare(dir, manifest, fixed)
+    grpc = _grpc_import()
+    if address is not None:
+        report = _grpc_judge(grpc, address, manifest, prepared, fixed, wait, timeout)
+        return report if report is not None else _all_no_response(address, manifest, fixed)
+    temps = []
+    try:
+        return _grpc_run_local(grpc, dir, manifest, prepared, fixed, wait, timeout, temps)
+    finally:
+        for path in temps:
+            shutil.rmtree(path, ignore_errors=True)
+
+
 def check(dir, fixed=False, url=None, wait=30.0, timeout=5.0):
     manifest = _load_manifest(dir)
+    if manifest.get("protocol") == "grpc":
+        return _check_grpc(dir, manifest, fixed, url, wait, timeout)
     if url:
         if not url.startswith(("http://", "https://")):
             raise UsageError("invalid url: %s" % url)

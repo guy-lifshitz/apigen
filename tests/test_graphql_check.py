@@ -204,7 +204,7 @@ def test_ac18_url_mode_against_started_apps(tmp_path):
     assert not failures, "\n".join(f"seed {s}: {e}" for s, e in failures)
 
 
-@pytest.mark.parametrize("proto", ["grpc", "mixed", "", 7, "GraphQL", "GRAPHQL", "Rest", None])
+@pytest.mark.parametrize("proto", ["GRPC", "mixed", "", 7, "GraphQL", "GRAPHQL", "Rest", None])
 def test_ac18_unknown_protocol_in_manifest_is_usage_error(trees, tmp_path, proto):
     """AC18 unknown protocol value in the manifest: exit 2, message on stderr, no traceback, no report."""
     d = tmp_path / "copy"

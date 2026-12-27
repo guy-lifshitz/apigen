@@ -12,7 +12,7 @@ def _parser():
     new.add_argument("--seed", type=int, required=True)
     new.add_argument("--out", required=True)
     new.add_argument("--fixed", action="store_true")
-    new.add_argument("--proto", default="rest", help="rest (default) or graphql")
+    new.add_argument("--proto", default="rest", help="rest (default), graphql or grpc")
 
     chk = sub.add_parser("check", help="judge the listed errors against a running application")
     chk.add_argument("dir")
@@ -24,8 +24,8 @@ def _parser():
 
 
 def _cmd_new(args):
-    if args.proto not in ("rest", "graphql"):
-        sys.stderr.write("error: unknown protocol %r, expected rest or graphql\n" % args.proto)
+    if args.proto not in ("rest", "graphql", "grpc"):
+        sys.stderr.write("error: unknown protocol %r, expected rest, graphql or grpc\n" % args.proto)
         return 2
     try:
         info = generate.generate(args.seed, args.out, args.fixed, args.proto)

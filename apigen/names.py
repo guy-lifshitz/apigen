@@ -49,6 +49,12 @@ GRAPHQL_PATHS = [
 ]
 
 
+GRPC_PACKAGES = [
+    "core.v1", "api.v1", "backend.v1", "platform.v1", "registry.v2", "records.v1",
+    "ledger.v2", "catalog.v1", "orders.v2", "portal.v1", "hub.v3", "desk.v1",
+]
+
+
 class NamePoolExhausted(ValueError):
     pass
 
@@ -72,6 +78,10 @@ def pick(stream, pool, avoid):
 
 def graphql_path(seed):
     return pick(Stream(seed, "names:graphql_path"), GRAPHQL_PATHS, set())
+
+
+def grpc_package(seed):
+    return pick(Stream(seed, "names:grpc_package"), GRPC_PACKAGES, set())
 
 
 def _first_segment(path):
