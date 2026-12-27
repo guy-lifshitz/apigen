@@ -20,8 +20,8 @@ def _docker(*args, timeout=600):
     )
 
 
-def _host_port(name):
-    res = _docker("port", name, "8000/tcp", timeout=30)
+def _host_port(name, container_port=8000):
+    res = _docker("port", name, f"{container_port}/tcp", timeout=30)
     if res.returncode != 0:
         return None
     for line in res.stdout.splitlines():
@@ -32,7 +32,8 @@ def _host_port(name):
 
 
 def _run_docker_check(proto):
-    """Docker build/run of seed 4: /health 200 within 30 s, non-root, no manifest*, no leak words in /app."""
+    """Docker build/run of one seed per protocol (seed 4; seed 0 for mixed with gRPC data): /health 200
+    within 30 s, non-root, no manifest*, no leak words in /app."""
     try:
         info = _docker("info", timeout=60)
         docker_ok = info.returncode == 0
@@ -46,10 +47,12 @@ def _run_docker_check(proto):
     name = f"apigen-itest-{proto}-{os.getpid()}"
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "gen"
+        seed = 0 if proto == "mixed-grpc" else 4
         if proto == "rest":
             res = support.gen(4, out)
         else:
-            res = support.run_cli("new", "--seed", "4", "--out", out, "--proto", proto)
+            cli_proto = "mixed" if proto.startswith("mixed-") else proto
+            res = support.run_cli("new", "--seed", str(seed), "--out", out, "--proto", cli_proto)
         assert res.returncode == 0, f"generation failed rc={res.returncode}: {res.stderr}"
         app_dir = out / "app"
         assert (app_dir / "Dockerfile").is_file(), "DIR/app/Dockerfile missing"
@@ -58,20 +61,37 @@ def _run_docker_check(proto):
             build = _docker("build", "-t", name, str(app_dir))
             assert build.returncode == 0, f"docker build failed:\n{build.stdout[-1500:]}\n{build.stderr[-1500:]}"
 
-            run = _docker("run", "-d", "--name", name, "-p", "127.0.0.1::8000", name, timeout=120)
+            publish = ["-p", "127.0.0.1::8000"]
+            if proto == "mixed-grpc":
+                publish += ["-p", "127.0.0.1::50051"]
+            run = _docker("run", "-d", "--name", name, *publish, name, timeout=120)
             assert run.returncode == 0, f"docker run failed: {run.stderr}"
             t0 = time.monotonic()
 
             status = 0
             port = None
-            if proto == "grpc":
+            if proto in ("grpc", "mixed-grpc"):
                 import grpc
+
+                if proto == "mixed-grpc":
+                    while True:
+                        if port is None:
+                            port = _host_port(name)
+                        if port is not None:
+                            status, _ = support.http("GET", f"http://127.0.0.1:{port}/health", timeout=2)
+                            if status == 200:
+                                break
+                        if time.monotonic() - t0 > 30:
+                            break
+                        time.sleep(0.25)
+                    assert status == 200, f"/health not 200 within 30 s (port={port}, last status={status})"
+                    port = None
 
                 reply = None
                 last_error = None
                 while True:
                     if port is None:
-                        port = _host_port(name)
+                        port = _host_port(name, 50051 if proto == "mixed-grpc" else 8000)
                     if port is not None:
                         channel = grpc.insecure_channel(f"127.0.0.1:{port}")
                         try:
@@ -158,3 +178,16 @@ def test_grpc_docker_build_run_health_nonroot_and_no_leaks():
     """Build and run seed 4 (grpc) in Docker: the Health check answers SERVING within 30 s, the user is not root,
     the image has no manifest files, no leak words in /app, and no grpcio-tools."""
     _run_docker_check("grpc")
+
+
+def test_mixed_graphql_docker_build_run_health_nonroot_and_no_leaks():
+    """AC17: build and run seed 4 (mixed application with GraphQL data) in Docker: /health answers 200 within 30 s,
+    the user is not root, the image has no manifest files and no leak words in /app."""
+    _run_docker_check("mixed-graphql")
+
+
+def test_mixed_grpc_docker_build_run_health_nonroot_and_no_leaks():
+    """AC17: build and run seed 0 (mixed application with gRPC data) in Docker with both ports published: /health
+    answers 200 and the Health check on the gRPC port answers SERVING within 30 s, the user is not root, the
+    image has no manifest files, no leak words in /app, and no grpc_tools."""
+    _run_docker_check("mixed-grpc")

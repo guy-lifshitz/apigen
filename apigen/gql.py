@@ -234,17 +234,20 @@ def build_bugs(seed, path, classes, planted, drawn, users, resources, admin_rout
     return bugs
 
 
-def build(seed, drawn, users, resources, admin_routes, common, planted):
+def build(seed, drawn, users, resources, admin_routes, common, planted, mixed=False):
     path = namepool.graphql_path(seed)
     introspection = Stream(seed, "gql:introspection").chance(1, 2)
     depth = 5 + Stream(seed, "gql:depth").below(3)
     ops = operation_names(drawn, resources, admin_routes)
-    classes = list(common) + extra_classes(seed, common)
+    if mixed:
+        classes = list(common) + [NO_DEPTH_LIMIT]
+    else:
+        classes = list(common) + extra_classes(seed, common)
     all_planted = dict(planted)
     for cls in classes[len(common):]:
         all_planted[cls] = {}
     bugs = build_bugs(seed, path, classes, all_planted, drawn, users, resources, admin_routes, ops, depth)
-    return {
+    result = {
         "path": path,
         "introspection": introspection,
         "depth_limit": depth,
@@ -255,3 +258,8 @@ def build(seed, drawn, users, resources, admin_routes, common, planted):
         "planted": all_planted,
         "bugs": bugs,
     }
+    if mixed:
+        del result["login_query"]
+        result["ops"] = {k: v for k, v in ops.items() if k != "login"}
+        result["routes"] = [r for r in result["routes"] if r["kind"] != "login"]
+    return result

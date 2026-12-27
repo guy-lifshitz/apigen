@@ -57,6 +57,23 @@ def start_grpc_app(app_dir, port, data_dir):
     )
 
 
+def start_mixed_grpc_app(app_dir, port, grpc_port, data_dir):
+    env = dict(os.environ)
+    env["APP_DATA_DIR"] = str(data_dir)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return subprocess.Popen(
+        [
+            app_python(), "main.py", "--host", "127.0.0.1",
+            "--port", str(port), "--grpc-port", str(grpc_port),
+        ],
+        cwd=str(app_dir),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 def stop_app(proc):
     if proc is None:
         return

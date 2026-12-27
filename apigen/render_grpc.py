@@ -223,6 +223,66 @@ def main():
 if __name__ == "__main__":
     main()'''
 
+MIXED_IMPORTS = '''import uvicorn
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+'''
+
+HTTP_APP = '''GRPC_STATE = {"address": ""}
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)'''
+
+HTTP_HEALTH = '''@app.get("/health")
+def health_route():
+    channel = grpc.insecure_channel(GRPC_STATE["address"], options=(("grpc.enable_http_proxy", 0),))
+    try:
+        reply = health_pb2_grpc.HealthStub(channel).Check(health_pb2.HealthCheckRequest(), timeout=1)
+        serving = reply.status == health_pb2.HealthCheckResponse.SERVING
+    except Exception:
+        serving = False
+    finally:
+        channel.close()
+    if not serving:
+        return JSONResponse({"status": "unavailable"}, status_code=503)
+    return {"status": "ok"}'''
+
+SERVER_MIXED = '''def create_server(address):
+    init_db()
+    server = grpc.server(ThreadPoolExecutor(max_workers=8))
+    register(server)
+    status = health.HealthServicer()
+    health_pb2_grpc.add_HealthServicer_to_server(status, server)
+    status.set("", health_pb2.HealthCheckResponse.SERVING)
+%(reflection)s    port = server.add_insecure_port(address)
+    return server, port
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--grpc-port", type=int, default=50051)
+    args = parser.parse_args()
+    try:
+        server, bound = create_server("%%s:%%d" %% (args.host, args.grpc_port))
+    except Exception:
+        raise SystemExit(1)
+    if not bound:
+        server.stop(0)
+        raise SystemExit(1)
+    target = args.host if args.host not in ("", "0.0.0.0") else "127.0.0.1"
+    GRPC_STATE["address"] = "%%s:%%d" %% (target, bound)
+    server.start()
+    try:
+        uvicorn.run(app, host=args.host, port=args.port)
+    finally:
+        server.stop(0)
+
+
+if __name__ == "__main__":
+    main()'''
+
 REFLECTION_SETUP = '''    names = [MODEL["package"] + "." + service["name"] for service in MODEL["services"]]
     names += [health.SERVICE_NAME, reflection.SERVICE_NAME]
     reflection.enable_server_reflection(names, server, POOL)
@@ -419,21 +479,27 @@ def _main(plan):
         return "    need_admin(user)\n"
 
     jwt = plan["auth"]["scheme"] == "jwt"
-    blocks = [HEAD % {"reflection": REFLECTION_IMPORT if g["reflection"] else ""}, render._schema(plan)]
+    mixed = plan["proto"] == "mixed"
+    head = HEAD % {"reflection": REFLECTION_IMPORT if g["reflection"] else ""}
+    if mixed:
+        head = head.replace("import grpc\n", "import grpc\n" + MIXED_IMPORTS, 1)
+    blocks = [head, render._schema(plan)]
     if jwt:
         blocks.append('JWT_KEY = b"%s"' % plan["auth"]["jwt_key"])
     blocks.append(render.DB_BLOCK)
     if limited:
         blocks.append(render.LIMITER_STATE)
-        blocks.append(LIMITER_FUNCS)
+        if not mixed:
+            blocks.append(LIMITER_FUNCS)
     blocks.append(render.JWT_BLOCK.split("\n\n\ndef current_user")[0] if jwt
                   else render.APIKEY_BLOCK.split("\n\n\ndef current_user")[0])
     blocks.append(LOOKUP_JWT if jwt else LOOKUP_APIKEY)
     blocks.append(CORE)
-    blocks.append(LOGIN % {
-        "guard": LOGIN_GUARD if limited else "",
-        "fail": LOGIN_FAIL if limited else "",
-    })
+    if not mixed:
+        blocks.append(LOGIN % {
+            "guard": LOGIN_GUARD if limited else "",
+            "fail": LOGIN_FAIL if limited else "",
+        })
     blocks.append(ME_GET)
     blocks.append(ME_UPDATE % {"role": ME_ROLE if role_on else ""})
     blocks.extend(_resource_handlers(plan, on, leak_get, owner_on))
@@ -441,7 +507,15 @@ def _main(plan):
     blocks.append(SCHEMA_LOAD)
     blocks.append(_handler_table(g))
     blocks.append(REGISTER)
-    blocks.append(SERVER % {"reflection": REFLECTION_SETUP if g["reflection"] else ""})
+    if mixed:
+        blocks.append(HTTP_APP)
+        blocks.append(render.USER_MODELS.split("\n\n\n")[1])
+        blocks.append(HTTP_HEALTH)
+        blocks.append(render.LOGIN_LIMITED if limited else render.LOGIN_OPEN)
+        server = SERVER_MIXED
+    else:
+        server = SERVER
+    blocks.append(server % {"reflection": REFLECTION_SETUP if g["reflection"] else ""})
     text = "\n\n\n".join(blocks) + "\n"
     text = text.replace("\n\n\n\n", "\n\n\n")
     return render.fill_names(text, plan["names"])
@@ -456,11 +530,24 @@ def _dockerfile():
     return text.replace(old, new)
 
 
+def _mixed_dockerfile():
+    expose = "EXPOSE 8000\n"
+    old = 'CMD ["python","main.py","--host","0.0.0.0","--port","8000"]'
+    new = 'CMD ["python","main.py","--host","0.0.0.0","--port","8000","--grpc-port","50051"]'
+    text = _dockerfile()
+    if expose not in text or old not in text:
+        raise ValueError("unexpected base Dockerfile")
+    return text.replace(expose, "EXPOSE 8000 50051\n").replace(old, new)
+
+
 def render_app(plan):
     module = (render.PINS.parent / "protoschema.py").read_bytes().decode("utf-8")
+    mixed = plan["proto"] == "mixed"
     return {
-        "Dockerfile": _dockerfile(),
-        "requirements.txt": (render.PINS / "app-requirements-grpc.txt").read_bytes().decode("utf-8"),
+        "Dockerfile": _mixed_dockerfile() if mixed else _dockerfile(),
+        "requirements.txt": (
+            render.PINS / ("app-requirements-mixed-grpc.txt" if mixed else "app-requirements-grpc.txt")
+        ).read_bytes().decode("utf-8"),
         "main.py": _main(plan),
         "protoschema.py": module,
         "service.proto": _proto(plan["grpc"]),

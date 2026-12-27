@@ -8,7 +8,7 @@ class OutDirNotEmpty(Exception):
 
 
 def generate(seed, out, fixed=False, proto="rest"):
-    if proto not in ("rest", "graphql", "grpc"):
+    if proto not in ("rest", "graphql", "grpc", "mixed"):
         raise ValueError("unknown protocol: %r" % (proto,))
     target = Path(out)
     if target.exists():
@@ -18,9 +18,9 @@ def generate(seed, out, fixed=False, proto="rest"):
             raise OutDirNotEmpty("output directory is not empty: %s" % target)
     plan = planner.build_plan(seed, fixed, proto)
     files = {"manifest.json": manifest.dumps(manifest.build_manifest(plan))}
-    if proto == "graphql":
+    if plan.get("proto") == "graphql" or plan.get("mixed", {}).get("data") == "graphql":
         rendered = render_graphql.render_app(plan)
-    elif proto == "grpc":
+    elif plan.get("proto") == "grpc" or plan.get("mixed", {}).get("data") == "grpc":
         rendered = render_grpc.render_app(plan)
     else:
         rendered = render.render_app(plan)

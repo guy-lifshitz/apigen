@@ -230,19 +230,21 @@ def _inputs(res, owner_on):
     return ["\n".join(create), "\n".join(patch)]
 
 
-def _plain_types(resources, role_on):
+def _plain_types(resources, role_on, login_type=True):
     me = ["@strawberry.input", "class MePatch:", "    display_name: Optional[str] = None"]
     if role_on:
         me.append("    @@role_field@@: Optional[str] = None")
     summary = ["@strawberry.type", "class Summary:", "    users: int"]
     for res in resources:
         summary.append("    %s: int" % res["key"])
-    return [
-        "@strawberry.type\nclass LoginResult:\n    token: str",
+    blocks = [
         "\n".join(me),
         "\n".join(summary),
         "@strawberry.type\nclass RecountResult:\n    resource: str\n    count: int",
     ]
+    if login_type:
+        blocks.insert(0, "@strawberry.type\nclass LoginResult:\n    token: str")
+    return blocks
 
 
 def _query_methods(plan, gate, leak_get, resources):
@@ -306,10 +308,7 @@ def _query_methods(plan, gate, leak_get, resources):
     return out
 
 
-def _mutation_methods(plan, gate, limited, once, owner_on, role_on):
-    ops = plan["graphql"]["ops"]
-    resources = plan["resources"]
-    admin = plan["admin_routes"]
+def _login_mutation(ops, limited):
     login = [
         "    @strawberry.mutation",
         "    def %s(self, info: Info, @@login_user_field@@: str, @@login_password_field@@: str)"
@@ -331,6 +330,14 @@ def _mutation_methods(plan, gate, limited, once, owner_on, role_on):
         '            raise GraphQLError("invalid credentials", extensions={"code": "BAD_CREDENTIALS"})',
         "        return LoginResult(token=issue_token(rows[0]))",
     ]
+    return "\n".join(login)
+
+
+def _mutation_methods(plan, gate, limited, once, owner_on, role_on):
+    ops = plan["graphql"]["ops"]
+    resources = plan["resources"]
+    admin = plan["admin_routes"]
+    mixed = plan["proto"] == "mixed"
     me = [
         "    @strawberry.mutation",
         "    def %s(self, info: Info, input: MePatch) -> User:" % ops["me_update"],
@@ -345,7 +352,7 @@ def _mutation_methods(plan, gate, limited, once, owner_on, role_on):
             '            changes["@@role_field@@"] = input.@@role_field@@',
         ]
     me.append('        return make_user(update_row("users", user["id"], changes))')
-    out = ["\n".join(login), "\n".join(me)]
+    out = ["\n".join(me)] if mixed else [_login_mutation(ops, limited), "\n".join(me)]
     for res in resources:
         key = res["key"]
         typ = gql.type_name(key)
@@ -439,7 +446,13 @@ def _main(plan):
             return "caller(info)"
         return "need_admin(info)"
 
-    blocks = [HEAD % {"path": g["path"], "depth": g["depth_limit"]}, render._schema(plan)]
+    mixed = plan["proto"] == "mixed"
+    head = HEAD % {"path": g["path"], "depth": g["depth_limit"]}
+    if mixed:
+        head = head.replace(
+            "from fastapi import FastAPI\n", "from fastapi import FastAPI, HTTPException, Request\n", 1
+        ).replace("import strawberry\n", "import strawberry\nfrom pydantic import BaseModel\n", 1)
+    blocks = [head, render._schema(plan)]
     jwt = plan["auth"]["scheme"] == "jwt"
     if jwt:
         blocks.append('JWT_KEY = b"%s"' % plan["auth"]["jwt_key"])
@@ -449,7 +462,7 @@ def _main(plan):
     blocks.append(_jwt_funcs() if jwt else _apikey_funcs())
     blocks.append(LOOKUP_JWT if jwt else LOOKUP_APIKEY)
     blocks.append(CALLER)
-    if limited:
+    if limited and not mixed:
         blocks.append(LIMITER_FUNCS % {"once": ONCE_GUARD if once else ""})
     if depth_on:
         blocks.append(DEPTH_RULE)
@@ -457,7 +470,7 @@ def _main(plan):
     blocks.append(_user_type(resources, hash_on))
     for res in resources:
         blocks.append(_resource_type(res, res["key"] in internal_on))
-    blocks.extend(_plain_types(resources, role_on))
+    blocks.extend(_plain_types(resources, role_on, not mixed))
     for res in resources:
         blocks.extend(_inputs(res, res["key"] in owner_on))
     blocks.append(_make_user(hash_on))
@@ -474,6 +487,9 @@ def _main(plan):
     if depth_on:
         extensions.append("        AddValidationRules([DepthRule]),")
     blocks.append(SCHEMA_BLOCK % {"extensions": "\n".join(extensions)})
+    if mixed:
+        blocks.append(render.USER_MODELS.split("\n\n\n")[1])
+        blocks.append(render.LOGIN_LIMITED if limited else render.LOGIN_OPEN)
     return render.fill_names("\n\n\n".join(blocks) + "\n", plan["names"])
 
 

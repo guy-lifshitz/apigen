@@ -12,20 +12,21 @@ def _parser():
     new.add_argument("--seed", type=int, required=True)
     new.add_argument("--out", required=True)
     new.add_argument("--fixed", action="store_true")
-    new.add_argument("--proto", default="rest", help="rest (default), graphql or grpc")
+    new.add_argument("--proto", default="rest", help="rest (default), graphql, grpc or mixed")
 
     chk = sub.add_parser("check", help="judge the listed errors against a running application")
     chk.add_argument("dir")
     chk.add_argument("--fixed", action="store_true")
     chk.add_argument("--url")
+    chk.add_argument("--grpc-url")
     chk.add_argument("--wait", type=float, default=30.0)
     chk.add_argument("--timeout", type=float, default=5.0)
     return parser
 
 
 def _cmd_new(args):
-    if args.proto not in ("rest", "graphql", "grpc"):
-        sys.stderr.write("error: unknown protocol %r, expected rest, graphql or grpc\n" % args.proto)
+    if args.proto not in ("rest", "graphql", "grpc", "mixed"):
+        sys.stderr.write("error: unknown protocol %r, expected rest, graphql, grpc or mixed\n" % args.proto)
         return 2
     try:
         info = generate.generate(args.seed, args.out, args.fixed, args.proto)
@@ -45,7 +46,8 @@ def _cmd_new(args):
 def _cmd_check(args):
     try:
         report = checker.check(
-            args.dir, fixed=args.fixed, url=args.url, wait=args.wait, timeout=args.timeout
+            args.dir, fixed=args.fixed, url=args.url, wait=args.wait, timeout=args.timeout,
+            grpc_url=args.grpc_url,
         )
     except checker.UsageError as exc:
         sys.stderr.write("error: %s\n" % exc)

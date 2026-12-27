@@ -27,7 +27,7 @@ Without `--url` the application is started on a free local port and stopped agai
 
 ## GraphQL applications (`--proto`)
 
-`python -m apigen new --seed 3 --out ./out/g3 --proto graphql` generates a GraphQL application instead of a REST one. The `--proto` option takes `rest`, `graphql` or `grpc`; the default is `rest`, which gives the same tree as before. Any other value is a usage error (exit `2`).
+`python -m apigen new --seed 3 --out ./out/g3 --proto graphql` generates a GraphQL application instead of a REST one. The `--proto` option takes `rest`, `graphql`, `grpc` or `mixed`; the default is `rest`, which gives the same tree as before. Any other value is a usage error (exit `2`).
 
 A GraphQL application uses the same domain, names, users, seed data and common errors as the REST application of the same seed. It serves one POST address (the path is drawn from the seed) plus `GET /health`, and needs the packages pinned in `apigen/pins/app-requirements-graphql.txt`. Introspection is switched on or off by seed, and a query depth limit between 5 and 7 applies.
 
@@ -46,5 +46,17 @@ In `manifest.json` the `protocol` field is `grpc`. The `method` field of every r
 `apigen check` reads `service.proto` from the directory given on the command line; it never asks the application for its schema. It needs the `grpcio` package (only for gRPC manifests; a missing package is a usage error). Without `--url` the application is started on a free local port. To check an application that is already running, pass its address as `host:port`, for example `python -m apigen check ./out/r3 --url 127.0.0.1:8000`; a scheme, a path or a missing port is a usage error.
 
 To call a method by hand without reflection (it is off for some seeds), use `service.proto` from the tree: compile it with any protobuf tool, or send the encoded request bytes to the full method path with a generic client.
+
+## Mixed applications (`--proto mixed`)
+
+`python -m apigen new --seed 3 --out ./out/m3 --proto mixed` generates an application that splits its interface in two. Sign-in and `/health` are REST: `POST` on the login path and `GET /health`. All other data goes over the data protocol, which the seed picks: GraphQL or gRPC. The data schema has no login operation or method. The token returned by the REST sign-in is carried over to the data protocol, in the same header or metadata as in the plain GraphQL and gRPC applications. Everything else (domain, names, users, seed data, common errors) matches the other applications of the same seed.
+
+With GraphQL data the application is one HTTP process: the REST routes and the GraphQL path share the port. With gRPC data the application has two addresses: HTTP on `--port` (default `8000`) and gRPC on `--grpc-port` (default `50051`). The generated image exposes both, and `python main.py --host 127.0.0.1 --port 8000 --grpc-port 50051` starts it. `/health` answers `200` only when the gRPC Health service on the gRPC port is `SERVING`, otherwise `503`. If the gRPC port is busy, the process exits with a non-zero code. gRPC data needs the packages pinned in `apigen/pins/app-requirements-mixed-grpc.txt` (`grpcio` among them); GraphQL data uses `apigen/pins/app-requirements-graphql.txt`.
+
+Error classes: the common ones, plus `no_rate_limit` as a REST error on the sign-in route. With GraphQL data `no_depth_limit` is always present; `rate_limit_per_request` does not exist in this mode, because the sign-in is not a GraphQL operation.
+
+In `manifest.json` the `protocol` field is `mixed`. The `mixed` block holds `data` (`graphql` or `grpc`), `login_path` and `health_path`; the data block (`graphql` or `grpc`) is present without the login keys. Every route, error and step carries its own `protocol`: `rest` or the data protocol.
+
+`apigen check` reads `protocol` and judges rest, graphql, grpc and mixed manifests. For a mixed manifest it signs in over REST for each user, proves the token with the `me` call of the data protocol, then sends every step over its own `protocol`. Without `--url` the application is started locally. With `--url` and GraphQL data only `--url` is used. With gRPC data both `--url` (HTTP base, `http://` or `https://`) and `--grpc-url` (`host:port`) are required; giving one without the other, or `--grpc-url` for any other manifest, is a usage error (exit `2`). The `grpcio` package is needed for gRPC data only. If one listener does not answer, the steps that depend on it are `NO_RESPONSE`, while the other listener is still judged.
 
 Run the tests with `python -m pytest tests --ignore=tests/test_docker.py`; the docker test needs a reachable docker daemon.

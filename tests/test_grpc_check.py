@@ -359,7 +359,7 @@ def test_url_with_scheme_without_port_or_with_path_is_usage_error(trees, bad_url
     assert "RESULT" not in r.stdout, r.stdout
 
 
-@pytest.mark.parametrize("proto", ["GRPC", "Grpc", "mixed"])
+@pytest.mark.parametrize("proto", ["GRPC", "Grpc", "MIXED"])
 def test_unknown_protocol_in_manifest_is_usage_error(trees, tmp_path, proto):
     d = tmp_path / "copy"
     shutil.copytree(trees[STUB_SEED], d)

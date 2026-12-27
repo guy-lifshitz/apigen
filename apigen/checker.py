@@ -60,7 +60,8 @@ def _load_manifest(directory):
             if not isinstance(data["names"][key], str) or not data["names"][key]:
                 raise TypeError(key)
         if "protocol" in data and (
-            not isinstance(data["protocol"], str) or data["protocol"] not in ("rest", "graphql", "grpc")
+            not isinstance(data["protocol"], str)
+            or data["protocol"] not in ("rest", "graphql", "grpc", "mixed")
         ):
             raise UsageError("unsupported protocol in manifest.json: %r" % (data["protocol"],))
         if data.get("protocol") == "grpc":
@@ -73,7 +74,7 @@ def _load_manifest(directory):
             for key in ("path", "login_query", "me_query"):
                 if not isinstance(block[key], str):
                     raise TypeError("graphql " + key)
-        if not any(route["kind"] == "me_get" for route in data["routes"]):
+        if data.get("protocol") != "mixed" and not any(route["kind"] == "me_get" for route in data["routes"]):
             raise TypeError("no me_get route")
         creds = {}
         for user in data["users"]:
@@ -430,7 +431,7 @@ def _grpc_built(manifest):
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise UsageError("malformed manifest.json: the seed must be an integer")
     try:
-        plan = planner.build_plan(seed, False, "grpc")
+        plan = planner.build_plan(seed, False, "mixed" if manifest.get("protocol") == "mixed" else "grpc")
         return protoschema.parse(render_grpc._proto(plan["grpc"]))
     except Exception as exc:
         raise UsageError("cannot build the application schema from the seed: %s" % _one_line(exc))
@@ -725,8 +726,14 @@ def _check_grpc(dir, manifest, fixed, url, wait, timeout):
             shutil.rmtree(path, ignore_errors=True)
 
 
-def check(dir, fixed=False, url=None, wait=30.0, timeout=5.0):
+def check(dir, fixed=False, url=None, wait=30.0, timeout=5.0, grpc_url=None):
     manifest = _load_manifest(dir)
+    if manifest.get("protocol") == "mixed":
+        from . import checker_mixed
+
+        return checker_mixed.check(dir, manifest, fixed, url, grpc_url, wait, timeout)
+    if grpc_url is not None:
+        raise UsageError("--grpc-url is only for a mixed manifest with gRPC data")
     if manifest.get("protocol") == "grpc":
         return _check_grpc(dir, manifest, fixed, url, wait, timeout)
     if url:

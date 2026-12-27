@@ -249,3 +249,145 @@ def run_parallel(fn, items, workers=4):
     workers = max(1, min(int(workers), 4))
     with ThreadPoolExecutor(max_workers=workers) as ex:
         return list(ex.map(fn, items))
+
+
+HEALTH_METHOD = "/grpc.health.v1.Health/Check"
+SERVING_BYTES = b"\x08\x01"
+
+
+def gen_mixed(seed, out, fixed=False):
+    args = ["new", "--seed", str(seed), "--out", str(out), "--proto", "mixed"]
+    if fixed:
+        args.append("--fixed")
+    return run_cli(*args)
+
+
+def mixed_data(seed):
+    """Data protocol of a mixed application, from the named random stream of the seed."""
+    from apigen.prng import Stream
+
+    return "grpc" if Stream(seed, "mixed:data").chance(1, 2) else "graphql"
+
+
+def grpc_serving(address, timeout=2):
+    import grpc
+
+    channel = grpc.insecure_channel(address, options=(("grpc.enable_http_proxy", 0),))
+    try:
+        return channel.unary_unary(HEALTH_METHOD)(b"", timeout=timeout) == SERVING_BYTES
+    except grpc.RpcError:
+        return False
+    finally:
+        channel.close()
+
+
+def open_mixed_app(app_dir, data_dir, data):
+    """The started application of a mixed tree: one HTTP port, plus a gRPC port for gRPC data."""
+    if data == "grpc":
+        return MixedGrpcApp(app_dir, data_dir)
+    return AppProc(app_dir, data_dir)
+
+
+class MixedGrpcApp:
+    """A generated mixed application with gRPC data, started with its own launch command and two ports."""
+
+    def __init__(self, app_dir, data_dir, port=None, grpc_port=None):
+        self.app_dir = str(app_dir)
+        self.data_dir = str(data_dir)
+        self.fixed_ports = (port, grpc_port)
+        self.proc = None
+        self.port = None
+        self.grpc_port = None
+        self.base = None
+        self.grpc_addr = None
+        self.started_in = None
+        self._err = None
+
+    def launch(self, port, grpc_port):
+        env = dict(os.environ)
+        env["APP_DATA_DIR"] = self.data_dir
+        self._err = tempfile.TemporaryFile()
+        self.port, self.grpc_port = port, grpc_port
+        self.base = f"http://127.0.0.1:{port}"
+        self.grpc_addr = f"127.0.0.1:{grpc_port}"
+        self.proc = subprocess.Popen(
+            [app_python(), "main.py", "--host", "127.0.0.1", "--port", str(port), "--grpc-port", str(grpc_port)],
+            cwd=self.app_dir,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=self._err,
+        )
+        return self.proc
+
+    def start(self):
+        attempts = 3
+        for attempt in range(attempts):
+            try:
+                return self._start_once()
+            except _EarlyExit as e:
+                if self._err is not None:
+                    self._err.close()
+                    self._err = None
+                if attempt == attempts - 1:
+                    raise AssertionError(str(e)) from None
+        raise AssertionError("unreachable")
+
+    def _start_once(self):
+        port, grpc_port = self.fixed_ports
+        if port is None:
+            port = free_port()
+        if grpc_port is None:
+            grpc_port = free_port()
+            while grpc_port == port:
+                grpc_port = free_port()
+        t0 = time.monotonic()
+        self.launch(port, grpc_port)
+        deadline = t0 + 30
+        while True:
+            if self.proc.poll() is not None:
+                raise _EarlyExit(f"app exited early rc={self.proc.returncode}; stderr tail:\n{self.tail()}")
+            status, _ = http("GET", self.base + "/health", timeout=2)
+            if status == 200:
+                self.started_in = time.monotonic() - t0
+                return self
+            if time.monotonic() > deadline:
+                tail = self.tail()
+                self.stop()
+                raise AssertionError(f"app /health not 200 within 30s; stderr tail:\n{tail}")
+            time.sleep(0.1)
+
+    def tail(self):
+        try:
+            self._err.flush()
+            self._err.seek(0)
+            return self._err.read().decode("utf-8", "replace")[-2000:]
+        except Exception:
+            return ""
+
+    def stop(self):
+        p = self.proc
+        if p is not None and p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+        if self._err is not None:
+            try:
+                self._err.close()
+            except Exception:
+                pass
+            self._err = None
+
+    def __enter__(self):
+        try:
+            return self.start()
+        except BaseException:
+            self.stop()
+            raise
+
+    def __exit__(self, *exc):
+        self.stop()
+        return False

@@ -67,11 +67,59 @@ def _grpc_manifest(plan, seed_objects):
     }
 
 
+def _mixed_manifest(plan, seed_objects):
+    data = plan["mixed"]["data"]
+    g = plan[data]
+    if data == "graphql":
+        block = {
+            "path": g["path"],
+            "introspection": g["introspection"],
+            "depth_limit": g["depth_limit"],
+            "me_query": g["me_query"],
+        }
+    else:
+        block = {
+            "package": g["package"],
+            "proto_file": "app/service.proto",
+            "reflection": g["reflection"],
+            "me_method": g["me_method"],
+            "stream_method": g["stream_method"],
+        }
+    return {
+        "schema": 1,
+        "seed": plan["seed"],
+        "variant": plan["variant"],
+        "domain": plan["domain"],
+        "protocol": "mixed",
+        "names": dict(plan["names"]),
+        "auth": {
+            "scheme": plan["auth"]["scheme"],
+            "login_path": plan["auth"]["login_path"],
+        },
+        "prefix": plan["prefix"],
+        "routes": [dict(r) for r in plan["routes"]],
+        "users": [
+            {"id": u["id"], "username": u["username"], "password": u["password"], "role": u["role"]}
+            for u in plan["users"]
+        ],
+        "seed_objects": seed_objects,
+        "bugs": [dict(b) for b in plan["bugs"]],
+        "mixed": {
+            "data": data,
+            "login_path": plan["mixed"]["login_path"],
+            "health_path": "/health",
+        },
+        data: block,
+    }
+
+
 def build_manifest(plan):
     seed_objects = []
     for res in plan["resources"]:
         for row in res["rows"]:
             seed_objects.append({"resource": res["key"], "id": row["id"], "owner_id": row["owner_id"]})
+    if plan.get("proto") == "mixed":
+        return _mixed_manifest(plan, seed_objects)
     if plan.get("proto") == "graphql":
         return _graphql_manifest(plan, seed_objects)
     if plan.get("proto") == "grpc":

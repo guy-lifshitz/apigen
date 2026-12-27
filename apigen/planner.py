@@ -225,8 +225,16 @@ def _bugs(seed, classes, planted, prefix, drawn, users, resources, admin_routes)
 
 
 def build_plan(seed, fixed=False, proto="rest"):
+    if proto == "mixed":
+        from . import mixed_plan
+
+        return mixed_plan.build(int(seed), fixed)
     if proto not in ("rest", "graphql", "grpc"):
         raise ValueError("unknown protocol: %r" % (proto,))
+    return build_data_plan(seed, fixed, proto)
+
+
+def build_data_plan(seed, fixed, proto, mixed=False):
     seed = int(seed)
     domain = domains.DOMAINS[seed % 6]
     drawn = namepool.build_names(seed, domain["key"])
@@ -240,7 +248,18 @@ def build_plan(seed, fixed=False, proto="rest"):
     classes = [CLASSES[(start + i) % 5] for i in range(count)]
     planted = _plant(seed, classes, resources, admin_routes)
     if proto == "grpc":
-        extra = grpc_plan.build(seed, drawn, users, resources, admin_routes, classes, planted, fixed)
+        extra = grpc_plan.build(seed, drawn, users, resources, admin_routes, classes, planted, fixed, mixed)
+        block = {
+            "package": extra["package"],
+            "reflection": extra["reflection"],
+            "stream_resource": extra["stream_resource"],
+            "me_method": extra["me_method"],
+            "stream_method": extra["stream_method"],
+            "messages": extra["messages"],
+            "services": extra["services"],
+        }
+        if not mixed:
+            block["login_method"] = extra["login_method"]
         return {
             "seed": seed,
             "variant": "fixed" if fixed else "vulnerable",
@@ -250,7 +269,7 @@ def build_plan(seed, fixed=False, proto="rest"):
             "names": drawn,
             "auth": {
                 "scheme": scheme,
-                "login_path": extra["login_method"],
+                "login_path": extra["login_method"] if not mixed else "",
                 "jwt_key": hashlib.sha256(("jwtkey:%d" % seed).encode("utf-8")).hexdigest(),
             },
             "users": users,
@@ -259,19 +278,19 @@ def build_plan(seed, fixed=False, proto="rest"):
             "routes": extra["routes"],
             "planted": planted,
             "bugs": extra["bugs"],
-            "grpc": {
-                "package": extra["package"],
-                "reflection": extra["reflection"],
-                "stream_resource": extra["stream_resource"],
-                "login_method": extra["login_method"],
-                "me_method": extra["me_method"],
-                "stream_method": extra["stream_method"],
-                "messages": extra["messages"],
-                "services": extra["services"],
-            },
+            "grpc": block,
         }
     if proto == "graphql":
-        extra = gql.build(seed, drawn, users, resources, admin_routes, classes, planted)
+        extra = gql.build(seed, drawn, users, resources, admin_routes, classes, planted, mixed)
+        block = {
+            "path": extra["path"],
+            "introspection": extra["introspection"],
+            "depth_limit": extra["depth_limit"],
+            "me_query": extra["me_query"],
+            "ops": extra["ops"],
+        }
+        if not mixed:
+            block["login_query"] = extra["login_query"]
         return {
             "seed": seed,
             "variant": "fixed" if fixed else "vulnerable",
@@ -290,14 +309,7 @@ def build_plan(seed, fixed=False, proto="rest"):
             "routes": extra["routes"],
             "planted": extra["planted"],
             "bugs": extra["bugs"],
-            "graphql": {
-                "path": extra["path"],
-                "introspection": extra["introspection"],
-                "depth_limit": extra["depth_limit"],
-                "login_query": extra["login_query"],
-                "me_query": extra["me_query"],
-                "ops": extra["ops"],
-            },
+            "graphql": block,
         }
     routes = _routes(prefix, drawn, resources, admin_routes)
     bugs = _bugs(seed, classes, planted, prefix, drawn, users, resources, admin_routes)

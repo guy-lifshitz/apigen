@@ -4,6 +4,7 @@ from .prng import Stream
 HEALTH_PATH = "/grpc.health.v1.Health/Check"
 METHOD = "GRPC"
 PROTO_FILE = "app/service.proto"
+LOGIN_MESSAGES = ("LoginRequest", "LoginReply")
 
 
 def _scalar(kind):
@@ -217,7 +218,7 @@ def build_bugs(seed, drawn, users, resources, classes, planted, services):
     return bugs
 
 
-def build(seed, drawn, users, resources, admin_routes, classes, planted, fixed):
+def build(seed, drawn, users, resources, admin_routes, classes, planted, fixed, mixed=False):
     package = namepool.grpc_package(seed)
     reflection = Stream(seed, "grpc:reflection").chance(1, 2)
     stream_index = Stream(seed, "grpc:stream").below(len(resources))
@@ -227,7 +228,7 @@ def build(seed, drawn, users, resources, admin_routes, classes, planted, fixed):
     login = next(m for m in methods if m["kind"] == "login")
     me = next(m for m in methods if m["kind"] == "me_get")
     stream = next(m for m in methods if m["kind"] == "stream")
-    return {
+    result = {
         "package": package,
         "reflection": reflection,
         "stream_resource": resources[stream_index]["key"],
@@ -239,3 +240,12 @@ def build(seed, drawn, users, resources, admin_routes, classes, planted, fixed):
         "routes": build_routes(services),
         "bugs": build_bugs(seed, drawn, users, resources, classes, planted, services),
     }
+    if mixed:
+        del result["login_method"]
+        result["messages"] = [m for m in result["messages"] if m["name"] not in LOGIN_MESSAGES]
+        result["services"] = [
+            dict(service, methods=[m for m in service["methods"] if m["kind"] != "login"])
+            for service in services
+        ]
+        result["routes"] = build_routes(result["services"])
+    return result

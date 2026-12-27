@@ -540,7 +540,7 @@ def test_ac7_protocol_is_rest_and_build_names_takes_no_protocol(tmp_path):
     r = support.run_cli("new", "--seed", "1", "--out", tmp_path / "x", "--proto", "rest")
     assert r.returncode == 0, f"rc={r.returncode} {r.stderr[-300:]}"
     assert support.tree_hash(tmp_path / "x") == support.tree_hash(tmp_path / "plain")
-    r = support.run_cli("new", "--seed", "1", "--out", tmp_path / "y", "--proto", "mixed")
+    r = support.run_cli("new", "--seed", "1", "--out", tmp_path / "y", "--proto", "MIXED")
     assert r.returncode == 2, f"rc={r.returncode}"
     assert r.stderr.strip()
     assert not (tmp_path / "y").exists()
