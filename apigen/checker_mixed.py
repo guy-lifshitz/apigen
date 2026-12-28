@@ -120,7 +120,7 @@ def _tokens(grpc, channel, base, manifest, prepared, timeout):
     tokens = {}
     for who in checker._used_users(manifest):
         if who not in creds:
-            continue
+            return None
         status, raw = runner.http_request(
             "POST",
             base + manifest["auth"]["login_path"],
@@ -129,13 +129,13 @@ def _tokens(grpc, channel, base, manifest, prepared, timeout):
             timeout,
         )
         if status != 200:
-            continue
+            return None
         try:
             token = json.loads(raw.decode("utf-8")).get("token")
         except (ValueError, AttributeError):
-            continue
+            return None
         if not isinstance(token, str) or not token:
-            continue
+            return None
         if _proved(grpc, channel, base, manifest, prepared, token, timeout):
             tokens[who] = token
     return tokens
@@ -175,7 +175,10 @@ def _judge(grpc, base, address, manifest, prepared, fixed, wait, timeout, proc=N
     channel = grpc.insecure_channel(address, options=checker.CHANNEL_OPTIONS) if address is not None else None
     try:
         tokens = _tokens(grpc, channel, base, manifest, prepared, timeout)
-        statuses = _run_steps(grpc, channel, base, manifest, prepared, tokens, timeout)
+        if tokens is None:
+            statuses = {b["id"]: NO_RESPONSE for b in manifest["bugs"]}
+        else:
+            statuses = _run_steps(grpc, channel, base, manifest, prepared, tokens, timeout)
     finally:
         if channel is not None:
             channel.close()

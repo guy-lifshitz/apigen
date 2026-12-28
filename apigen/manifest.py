@@ -1,6 +1,20 @@
 import json
 
 
+def _users(plan):
+    admin = plan["names"]["admin_role"]
+    return [
+        {
+            "id": u["id"],
+            "username": u["username"],
+            "password": u["password"],
+            "role": u["role"],
+            "operator": u["role"] == admin,
+        }
+        for u in plan["users"]
+    ]
+
+
 def _graphql_manifest(plan, seed_objects):
     g = plan["graphql"]
     return {
@@ -16,10 +30,7 @@ def _graphql_manifest(plan, seed_objects):
         },
         "prefix": "",
         "routes": [dict(r) for r in plan["routes"]],
-        "users": [
-            {"id": u["id"], "username": u["username"], "password": u["password"], "role": u["role"]}
-            for u in plan["users"]
-        ],
+        "users": _users(plan),
         "seed_objects": seed_objects,
         "bugs": [dict(b) for b in plan["bugs"]],
         "graphql": {
@@ -50,10 +61,7 @@ def _grpc_manifest(plan, seed_objects):
             {"method": r["method"], "path": r["path"], "kind": r["kind"], "resource": r["resource"]}
             for r in plan["routes"]
         ],
-        "users": [
-            {"id": u["id"], "username": u["username"], "password": u["password"], "role": u["role"]}
-            for u in plan["users"]
-        ],
+        "users": _users(plan),
         "seed_objects": seed_objects,
         "bugs": [dict(b) for b in plan["bugs"]],
         "grpc": {
@@ -98,10 +106,7 @@ def _mixed_manifest(plan, seed_objects):
         },
         "prefix": plan["prefix"],
         "routes": [dict(r) for r in plan["routes"]],
-        "users": [
-            {"id": u["id"], "username": u["username"], "password": u["password"], "role": u["role"]}
-            for u in plan["users"]
-        ],
+        "users": _users(plan),
         "seed_objects": seed_objects,
         "bugs": [dict(b) for b in plan["bugs"]],
         "mixed": {
@@ -140,10 +145,7 @@ def build_manifest(plan):
             {"method": r["method"], "path": r["path"], "kind": r["kind"], "resource": r["resource"]}
             for r in plan["routes"]
         ],
-        "users": [
-            {"id": u["id"], "username": u["username"], "password": u["password"], "role": u["role"]}
-            for u in plan["users"]
-        ],
+        "users": _users(plan),
         "seed_objects": seed_objects,
         "bugs": [
             {

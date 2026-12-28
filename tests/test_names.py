@@ -385,8 +385,9 @@ def test_ac3_fixed_and_vulnerable_apps_share_schema_data_and_routes_seeds_0_19()
                 assert names["owner_field"] in cols and names["internal_field"] in cols
             seed_data = json.loads(files["seed_data.json"])
             rows = seed_data["users"]
+            roles = {r[names["role_field"]] for r in rows}
+            assert roles == {names["admin_role"], names["user_role"]}, (seed, fixed, roles)
             assert rows[0][names["role_field"]] == names["admin_role"]
-            assert all(r[names["role_field"]] == names["user_role"] for r in rows[1:])
             assert any(
                 (json.dumps(names[item]) in main) or (repr(names[item]) in main)
                 for item in ("admin_role",)

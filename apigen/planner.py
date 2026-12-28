@@ -17,9 +17,23 @@ def _hash_password(password, salt_hex):
     return "pbkdf2$%s$%s" % (salt_hex, digest.hex())
 
 
+def user_counts(seed):
+    operators = 3 + Stream(seed, "users:operators").below(2)
+    regular = 3 + Stream(seed, "users:regular").below(4)
+    return operators, regular
+
+
 def _users(seed, drawn):
+    operators, regular = user_counts(seed)
     s = Stream(seed, "users")
-    names = s.sample(NAMES, 4)
+    names = s.sample(NAMES, operators + regular)
+    # the first account is an operator, the next three are regular, then the other operators, then the other regular
+    roles = (
+        [drawn["admin_role"]]
+        + [drawn["user_role"]] * 3
+        + [drawn["admin_role"]] * (operators - 1)
+        + [drawn["user_role"]] * (regular - 3)
+    )
     users = []
     for index, name in enumerate(names):
         password = s.hex(12)
@@ -28,7 +42,7 @@ def _users(seed, drawn):
             "id": index + 1,
             "username": name + s.hex(3),
             "password": password,
-            "role": drawn["admin_role"] if index == 0 else drawn["user_role"],
+            "role": roles[index],
             "display_name": name.capitalize(),
             "api_key": "ak-" + s.hex(24),
             "password_hash": _hash_password(password, salt),

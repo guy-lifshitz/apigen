@@ -17,6 +17,8 @@ The output directory holds `manifest.json` (ground truth, not part of any docker
 
 Names of routes, fields and role values (external prefix, login and profile paths, admin prefix and leaves, user table columns, owner field, extra response field, role values, login body keys) are drawn from the seed and the domain by `apigen/names.py`. The same names are used by the vulnerable and the `--fixed` application and are recorded in the `names` key of `manifest.json` (`protocol` is `rest`); `apigen check` reads them from there.
 
+Every application has 3 or 4 operators and 3 to 6 regular users, drawn from the seed; the population is the same for all four protocols and for both variants. Each entry of `users` in `manifest.json` carries an `operator` flag, true for the accounts that have the operator role. `apigen check` logs in the accounts named in the steps of the errors and every user whose `operator` flag is the JSON value `true`; a regular user that no step names is not logged in. If one of these logins fails (the account is not listed, the reply is not `200`, or it carries no token), every error is `NO_RESPONSE` (exit `3`). A manifest without the flag is checked as before: only the named accounts are logged in.
+
 Judge the listed errors against a running application:
 
     python -m apigen check ./out/app3

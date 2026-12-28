@@ -256,6 +256,9 @@ def _used_users(manifest):
             who = step.get("as")
             if who is not None and who not in names:
                 names.append(who)
+    for user in manifest["users"]:
+        if user.get("operator") is True and user["username"] not in names:
+            names.append(user["username"])
     return names
 
 
