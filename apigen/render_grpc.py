@@ -295,6 +295,16 @@ LOGIN = '''def handle_login(user, request, context):
 %(fail)s        raise Refusal(grpc.StatusCode.UNAUTHENTICATED, "invalid credentials")
     return CLASSES["LoginReply"](token=issue_token(rows[0]))'''
 
+REGISTER_HANDLER = '''def handle_register(user, request, context):
+    name = request.@@login_user_field@@
+    secret = request.@@login_password_field@@
+    if not name.strip() or not secret:
+        raise bad_request()
+    row = add_account(name, secret, "@@user_role@@")
+    if row is None:
+        raise Refusal(grpc.StatusCode.ALREADY_EXISTS, "name taken")
+    return to_message(CLASSES["User"], row, HIDDEN)'''
+
 LOGIN_GUARD = '''    slot = (client_host(context), name)
     if attempts_blocked(slot):
         raise Refusal(grpc.StatusCode.RESOURCE_EXHAUSTED, "too many attempts")
@@ -405,11 +415,13 @@ def _handler_table(g):
             if kind == "admin":
                 func = "handle_admin_%d" % admin
                 admin += 1
-            elif kind in ("login", "me_get", "me_update"):
+            elif kind in ("login", "register", "me_get", "me_update"):
                 func = "handle_" + kind
             else:
                 func = "handle_%s_%d" % (kind, _index_of(g, m["resource"]))
-            entries.append('    "%s/%s": (%s, %s),' % (service["name"], m["name"], func, kind == "login"))
+            entries.append(
+                '    "%s/%s": (%s, %s),' % (service["name"], m["name"], func, kind in ("login", "register"))
+            )
     return "HANDLERS = {\n" + "\n".join(entries) + "\n}"
 
 
@@ -487,6 +499,8 @@ def _main(plan):
     if jwt:
         blocks.append('JWT_KEY = b"%s"' % plan["auth"]["jwt_key"])
     blocks.append(render.DB_BLOCK)
+    if plan["register"]:
+        blocks.append(render.ACCOUNT_BLOCK)
     if limited:
         blocks.append(render.LIMITER_STATE)
         if not mixed:
@@ -500,6 +514,8 @@ def _main(plan):
             "guard": LOGIN_GUARD if limited else "",
             "fail": LOGIN_FAIL if limited else "",
         })
+        if plan["register"]:
+            blocks.append(REGISTER_HANDLER)
     blocks.append(ME_GET)
     blocks.append(ME_UPDATE % {"role": ME_ROLE if role_on else ""})
     blocks.extend(_resource_handlers(plan, on, leak_get, owner_on))
@@ -512,6 +528,8 @@ def _main(plan):
         blocks.append(render.USER_MODELS.split("\n\n\n")[1])
         blocks.append(HTTP_HEALTH)
         blocks.append(render.LOGIN_LIMITED if limited else render.LOGIN_OPEN)
+        if plan["register"]:
+            blocks.append(render.REGISTER_ROUTE)
         server = SERVER_MIXED
     else:
         server = SERVER

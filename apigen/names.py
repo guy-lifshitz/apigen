@@ -43,6 +43,11 @@ LOGIN_PASSWORD_FIELDS = ["password", "passcode", "passwd", "pwd", "passphrase", 
 
 FIXED_FIELDS = ["id", "created_at", "display_name", "api_key", "token"]
 
+REGISTER_PATHS = [
+    "/register", "/signup", "/auth/register", "/auth/signup", "/account/register",
+    "/account/signup", "/sign-up", "/join", "/enroll", "/auth/enroll",
+]
+
 GRAPHQL_PATHS = [
     "/graphql", "/gql", "/query", "/graph", "/api/graphql",
     "/v1/graphql", "/v2/graphql", "/api/gql", "/endpoint", "/api/query",
@@ -86,6 +91,14 @@ def grpc_package(seed):
 
 def _first_segment(path):
     return path.strip("/").split("/")[0]
+
+
+def register_path(seed, drawn, domain_key):
+    words = set(domains.alias_candidates(domain_key)) | set(domains.field_candidates(domain_key)) | {"health"}
+    for item in ("admin_users_leaf", "admin_summary_leaf", "admin_recount_leaf"):
+        words.add(drawn[item])
+    avoid = {p for p in REGISTER_PATHS if _first_segment(p) in words}
+    return pick(Stream(seed, "names:register_path"), REGISTER_PATHS, avoid)
 
 
 def build_names(seed, domain_key):

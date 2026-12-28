@@ -107,7 +107,7 @@ def _rest_paths(seed, manifest):
     rest = manifest_mod.build_manifest(planner.build_plan(seed, False))
     out = []
     for r in rest["routes"]:
-        if r["kind"] in ("login", "health"):
+        if r["kind"] in ("login", "health", "register"):
             continue
         out.append((r["method"], r["path"].replace("{id}", "1")))
     return out
@@ -341,6 +341,10 @@ def test_http_surface_is_health_login_and_the_data_endpoint_only():
         for bad in ({}, []):
             st, _ = support.http("POST", login_url, json=bad, timeout=T)
             ctx.eq(st, 422, "login body %r" % (bad,))
+        register_path = nm.get("register_path")
+        if register_path:
+            st, _ = support.http("POST", ctx.base + m["prefix"] + register_path, json={}, timeout=T)
+            ctx.eq(st, 422, "registration route answers as a route")
         headers = ctx.headers(ctx.token(good["username"]))
         paths = [(meth, p) for meth, p in _rest_paths(ctx.seed, m)]
         paths += [("GET", p) for p in ("/", "/docs", "/openapi.json", "/redoc", "/nothing-here")]

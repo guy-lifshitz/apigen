@@ -616,7 +616,7 @@ def probe_ac10(info, rec):
     routes = info.m["routes"]
     q_ops = {r["operation"] for r in routes if r["kind"] in ("me_get", "list", "get")
              or (r["kind"] == "admin" and not r.get("resource"))}
-    m_ops = {r["operation"] for r in routes if r["kind"] in ("login", "me_update", "create", "update", "delete")
+    m_ops = {r["operation"] for r in routes if r["kind"] in ("login", "register", "me_update", "create", "update", "delete")
              or (r["kind"] == "admin" and r.get("resource"))}
     qf = {f["name"]: f for f in types["Query"]["fields"]}
     mf = {f["name"]: f for f in types["Mutation"]["fields"]}

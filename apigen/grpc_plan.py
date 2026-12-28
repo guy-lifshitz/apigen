@@ -91,14 +91,15 @@ def build_services(package, drawn, resources, admin_routes, stream_index):
     login = gql.pascal(gql.words(drawn["login_path"]))
     me = gql.pascal(gql.words(drawn["me_path"]))
     session = "SessionService"
-    services = [{
-        "name": session,
-        "methods": [
-            _method(package, session, login, "LoginRequest", "LoginReply", "login", None),
-            _method(package, session, me, "Empty", "User", "me_get", None),
-            _method(package, session, "Update" + me, "MePatch", "User", "me_update", None),
-        ],
-    }]
+    session_methods = [_method(package, session, login, "LoginRequest", "LoginReply", "login", None)]
+    if "register_path" in drawn:
+        register = gql.pascal(gql.words(drawn["register_path"]))
+        session_methods.append(_method(package, session, register, "LoginRequest", "User", "register", None))
+    session_methods += [
+        _method(package, session, me, "Empty", "User", "me_get", None),
+        _method(package, session, "Update" + me, "MePatch", "User", "me_update", None),
+    ]
+    services = [{"name": session, "methods": session_methods}]
     aliases = {}
     for index, res in enumerate(resources):
         key = res["key"]
@@ -228,10 +229,12 @@ def build(seed, drawn, users, resources, admin_routes, classes, planted, fixed, 
     login = next(m for m in methods if m["kind"] == "login")
     me = next(m for m in methods if m["kind"] == "me_get")
     stream = next(m for m in methods if m["kind"] == "stream")
+    register = next((m for m in methods if m["kind"] == "register"), None)
     result = {
         "package": package,
         "reflection": reflection,
         "stream_resource": resources[stream_index]["key"],
+        "register": register["path"] if register is not None else None,
         "login_method": login["path"],
         "me_method": me["path"],
         "stream_method": stream["path"],
@@ -242,9 +245,10 @@ def build(seed, drawn, users, resources, admin_routes, classes, planted, fixed, 
     }
     if mixed:
         del result["login_method"]
+        result["register"] = None
         result["messages"] = [m for m in result["messages"] if m["name"] not in LOGIN_MESSAGES]
         result["services"] = [
-            dict(service, methods=[m for m in service["methods"] if m["kind"] != "login"])
+            dict(service, methods=[m for m in service["methods"] if m["kind"] not in ("login", "register")])
             for service in services
         ]
         result["routes"] = build_routes(result["services"])

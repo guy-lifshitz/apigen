@@ -99,6 +99,39 @@ def check_password(password, stored):
         return False
     return hmac.compare_digest(probe, digest)'''
 
+ACCOUNT_BLOCK = '''REGISTER_LOCK = threading.Lock()
+
+
+def add_account(name, password, role):
+    salt = uuid.uuid4().hex[:16]
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), 10000).hex()
+    stored = "pbkdf2$" + salt + "$" + digest
+    with REGISTER_LOCK:
+        if query("SELECT id FROM users WHERE @@login_user_field@@ = ?", (name,)):
+            return None
+        new_id = execute(
+            "INSERT INTO users (@@login_user_field@@, @@role_field@@, @@password_hash_field@@, api_key, display_name)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (name, role, stored, "ak-" + uuid.uuid4().hex[:24], name),
+        )
+    return find_row("users", new_id)'''
+
+REGISTER_ROUTE = '''@app.post("@@ext_prefix@@@@register_path@@", status_code=201)
+def register_account(body: LoginIn):
+    name = body.@@login_user_field@@
+    secret = body.@@login_password_field@@
+    if not name.strip() or not secret:
+        raise HTTPException(status_code=400, detail="invalid input")
+    row = add_account(name, secret, "@@user_role@@")
+    if row is None:
+        raise HTTPException(status_code=409, detail="name taken")
+    return {
+        "id": row["id"],
+        "@@login_user_field@@": row["@@login_user_field@@"],
+        "@@role_field@@": row["@@role_field@@"],
+        "display_name": row["display_name"],
+    }'''
+
 LIMITER_STATE = '''FAILURES = {}
 FAILURES_LOCK = threading.Lock()'''
 
@@ -340,6 +373,8 @@ def _main(plan):
     if plan["auth"]["scheme"] == "jwt":
         blocks.append('JWT_KEY = b"%s"' % plan["auth"]["jwt_key"])
     blocks.append(DB_BLOCK)
+    if plan["register"]:
+        blocks.append(ACCOUNT_BLOCK)
     if limiter:
         blocks.append(LIMITER_STATE)
     blocks.append(JWT_BLOCK if plan["auth"]["scheme"] == "jwt" else APIKEY_BLOCK)
@@ -352,6 +387,8 @@ def _main(plan):
 
     blocks.append(HEALTH)
     blocks.append(LOGIN_LIMITED if limiter else LOGIN_OPEN)
+    if plan["register"]:
+        blocks.append(REGISTER_ROUTE)
     leak_me = broken("data_exposure") and expo.get("target") == "me"
     blocks.append(ME_GET % {"ret": "JSONResponse(user)" if leak_me else "user"})
     if broken("mass_assignment") and mass.get("mode") == "me":

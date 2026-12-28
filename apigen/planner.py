@@ -100,6 +100,10 @@ def _routes(prefix, drawn, resources, admin_routes):
     routes = [
         _route("GET", "/health", "health", None),
         _route("POST", prefix + drawn["login_path"], "login", None),
+    ]
+    if "register_path" in drawn:
+        routes.append(_route("POST", prefix + drawn["register_path"], "register", None))
+    routes += [
         _route("GET", prefix + drawn["me_path"], "me_get", None),
         _route("PATCH", prefix + drawn["me_path"], "me_update", None),
     ]
@@ -252,6 +256,8 @@ def build_data_plan(seed, fixed, proto, mixed=False):
     seed = int(seed)
     domain = domains.DOMAINS[seed % 6]
     drawn = namepool.build_names(seed, domain["key"])
+    if Stream(seed, "register").chance(2, 3):
+        drawn = dict(drawn, register_path=namepool.register_path(seed, drawn, domain["key"]))
     prefix = drawn["ext_prefix"]
     scheme = "jwt" if (seed // 6) % 2 == 0 else "apikey"
     users = _users(seed, drawn)
@@ -292,6 +298,7 @@ def build_data_plan(seed, fixed, proto, mixed=False):
             "routes": extra["routes"],
             "planted": planted,
             "bugs": extra["bugs"],
+            "register": extra["register"],
             "grpc": block,
         }
     if proto == "graphql":
@@ -323,6 +330,7 @@ def build_data_plan(seed, fixed, proto, mixed=False):
             "routes": extra["routes"],
             "planted": extra["planted"],
             "bugs": extra["bugs"],
+            "register": extra["register"],
             "graphql": block,
         }
     routes = _routes(prefix, drawn, resources, admin_routes)
@@ -344,4 +352,5 @@ def build_data_plan(seed, fixed, proto, mixed=False):
         "routes": routes,
         "planted": planted,
         "bugs": bugs,
+        "register": prefix + drawn["register_path"] if "register_path" in drawn else None,
     }

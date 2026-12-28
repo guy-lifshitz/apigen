@@ -24,7 +24,7 @@ G_CLASS = "rate_limit_per_request"
 SEVEN = COMMON + [F_CLASS, G_CLASS]
 MANIFEST_KEYS = {
     "schema", "seed", "variant", "domain", "protocol", "names", "auth", "prefix",
-    "routes", "users", "seed_objects", "bugs", "graphql",
+    "routes", "users", "seed_objects", "bugs", "graphql", "register",
 }
 BUG_KEYS = {"id", "class", "route", "method", "operation", "repro"}
 STEP_KEYS = {"as", "method", "path", "json", "repeat", "expect"}
@@ -136,6 +136,9 @@ def _expected_route_triples(seed):
     triples.append(("admin", None, admin[1]))
     for item, name in zip(plan["admin_routes"][2:], admin[2:]):
         triples.append(("admin", item["resource"], name))
+    register_path = plan["names"].get("register_path")
+    if register_path:
+        triples.append(("register", None, _camel(_words(register_path))))
     return triples
 
 

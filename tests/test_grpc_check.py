@@ -489,10 +489,27 @@ def _fields(data):
 GARBAGE = b"\xff\xff\xff\xff"
 
 
+def _account_id(name):
+    """A stable id for a registered account, derived from its name so that no state is shared."""
+    return 1000 + sum(name.encode("utf-8")) % 1000
+
+
+def _text_field(number, text):
+    raw = text.encode("utf-8")
+    return _varint((number << 3) | 2) + _varint(len(raw)) + raw
+
+
+def _user_message(name, role):
+    """The User message of a registered account: id, login name, role, display name."""
+    return b"\x08" + _varint(_account_id(name)) + _text_field(2, name) + _text_field(3, role) + _text_field(4, name)
+
+
 class _GrpcStub:
-    """A gRPC server answering from hand-built bytes: health, login, me, and one reply for every other method.
+    """A gRPC server answering from hand-built bytes: health, registration, login, me, and one reply for every other method.
 
     A reply is ("abort", "<STATUS NAME>"), ("bytes", data) or ("sleep",).
+    When the manifest has a registration method, it accepts any name; a registered name then counts as a known user
+    for login, and the me method answers it with a User message carrying the id given at registration.
     """
 
     def __init__(self, manifest, step=("abort", "INTERNAL"), me=None, login_fails=False, nobody=None):
@@ -504,7 +521,8 @@ class _GrpcStub:
         self.me = me
         self.login_fails = login_fails
         self.nobody = nobody
-        self.known = {u["username"] for u in manifest["users"]}
+        self.seeded = {u["username"] for u in manifest["users"]}
+        self.known = set(self.seeded)
         self.calls = []
         self.release = threading.Event()
         gp = manifest["grpc"]
@@ -516,6 +534,8 @@ class _GrpcStub:
         handlers[HEALTH_PATH] = grpc.unary_unary_rpc_method_handler(self._health)
         handlers[gp["login_method"]] = grpc.unary_unary_rpc_method_handler(self._login)
         handlers[gp["me_method"]] = grpc.unary_unary_rpc_method_handler(self._me)
+        if manifest.get("register"):
+            handlers[manifest["register"]] = grpc.unary_unary_rpc_method_handler(self._register)
         outer = self
 
         class Generic(grpc.GenericRpcHandler):
@@ -555,10 +575,30 @@ class _GrpcStub:
             return b"\x0a" + _varint(len(token)) + token
         return self._act(self.nobody or self.step, context)
 
+    def _register(self, request, context):
+        self._record(self.manifest["register"], request, context)
+        name = _fields(request).get(1, b"").decode("utf-8", "replace")
+        if not name:
+            context.abort(self.grpc.StatusCode.INVALID_ARGUMENT, "stub")
+        self.known.add(name)
+        return _user_message(name, self.manifest["names"]["user_role"])
+
+    def _caller(self, md):
+        """Name of the account whose token the call carries, or None."""
+        if self.manifest["auth"]["scheme"] == "jwt":
+            value = md.get("authorization", "")
+            value = value[len("Bearer ") :] if value.startswith("Bearer ") else ""
+        else:
+            value = md.get("x-api-key", "")
+        return value[len("tok-") :] if value.startswith("tok-") else None
+
     def _me(self, request, context):
         self._record(self.manifest["grpc"]["me_method"], request, context)
         if self.me is not None:
             return self._act(self.me, context)
+        who = self._caller(dict(context.invocation_metadata()))
+        if who in self.known and who not in self.seeded:
+            return _user_message(who, self.manifest["names"]["user_role"])
         return SERVING
 
     def _make(self, path):
@@ -727,6 +767,9 @@ def _edit_grpc(manifest, proto_text, new_pkg):
     m["grpc"]["package"] = new_pkg
     for key in ("login_method", "me_method", "stream_method"):
         m["grpc"][key] = ren(m["grpc"][key])
+    if m.get("register"):
+        # The registration method is renamed with the others, so the manifest value follows it.
+        m["register"] = ren(m["register"])
     m["auth"]["login_path"] = ren(m["auth"]["login_path"])
     for r in m["routes"]:
         r["path"] = ren(r["path"])

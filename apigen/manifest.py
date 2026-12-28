@@ -29,6 +29,7 @@ def _graphql_manifest(plan, seed_objects):
             "login_path": plan["auth"]["login_path"],
         },
         "prefix": "",
+        "register": plan["register"],
         "routes": [dict(r) for r in plan["routes"]],
         "users": _users(plan),
         "seed_objects": seed_objects,
@@ -57,6 +58,7 @@ def _grpc_manifest(plan, seed_objects):
             "login_path": plan["auth"]["login_path"],
         },
         "prefix": "",
+        "register": plan["register"],
         "routes": [
             {"method": r["method"], "path": r["path"], "kind": r["kind"], "resource": r["resource"]}
             for r in plan["routes"]
@@ -105,6 +107,7 @@ def _mixed_manifest(plan, seed_objects):
             "login_path": plan["auth"]["login_path"],
         },
         "prefix": plan["prefix"],
+        "register": plan["register"],
         "routes": [dict(r) for r in plan["routes"]],
         "users": _users(plan),
         "seed_objects": seed_objects,
@@ -141,6 +144,7 @@ def build_manifest(plan):
             "login_path": plan["auth"]["login_path"],
         },
         "prefix": plan["prefix"],
+        "register": plan["register"],
         "routes": [
             {"method": r["method"], "path": r["path"], "kind": r["kind"], "resource": r["resource"]}
             for r in plan["routes"]

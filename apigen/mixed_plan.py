@@ -13,11 +13,15 @@ def _tag(bug, protocol):
     return out
 
 
-def _routes(login_path, data, base_routes):
+def _routes(login_path, data, base_routes, register_path=None):
     routes = [
         {"method": "GET", "path": "/health", "kind": "health", "resource": None, "protocol": "rest"},
         {"method": "POST", "path": login_path, "kind": "login", "resource": None, "protocol": "rest"},
     ]
+    if register_path is not None:
+        routes.append({
+            "method": "POST", "path": register_path, "kind": "register", "resource": None, "protocol": "rest",
+        })
     if data == "grpc":
         routes.append({
             "method": grpc_plan.METHOD,
@@ -27,7 +31,7 @@ def _routes(login_path, data, base_routes):
             "protocol": "grpc",
         })
     for route in base_routes:
-        if route["kind"] in ("health", "login"):
+        if route["kind"] in ("health", "login", "register"):
             continue
         routes.append(dict(route, protocol=data))
     return routes
@@ -58,7 +62,9 @@ def build(seed, fixed=False):
     plan["proto"] = "mixed"
     plan["prefix"] = prefix
     plan["auth"] = dict(base["auth"], login_path=login_path)
-    plan["routes"] = _routes(login_path, data, base["routes"])
+    register_path = prefix + names["register_path"] if "register_path" in names else None
+    plan["register"] = register_path
+    plan["routes"] = _routes(login_path, data, base["routes"], register_path)
     plan["bugs"] = _bugs(seed, base, data)
     plan["mixed"] = {"data": data, "login_path": login_path}
     return plan

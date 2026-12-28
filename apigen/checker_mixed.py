@@ -138,26 +138,44 @@ def _tokens(grpc, channel, base, manifest, prepared, timeout):
             return None
         if _proved(grpc, channel, base, manifest, prepared, token, timeout):
             tokens[who] = token
-    return tokens
+    fresh = None
+    if manifest.get("register") is not None:
+        fresh, secret = checker._fresh_account()
+        if not checker._rest_registered(base, manifest, fresh, secret, timeout):
+            return None
+        token = checker._rest_login(base, manifest, fresh, secret, timeout)
+        if token is None:
+            return None
+        if _proved(grpc, channel, base, manifest, prepared, token, timeout):
+            tokens[fresh] = token
+    return tokens, fresh
 
 
-def _run_steps(grpc, channel, base, manifest, prepared, tokens, timeout):
+def _run_steps(grpc, channel, base, manifest, prepared, tokens, timeout, fixed=False, fresh=None):
     scheme = manifest["auth"]["scheme"]
-    statuses = {}
-    for bug in checker._ordered(manifest["bugs"]):
+
+    def judge_one(bug, who):
         verdict = CONFIRMED
-        for step in bug["repro"]:
+        for original in bug["repro"]:
+            step = checker._fresh_step(original, who) if who is not None else original
             if step["protocol"] == "rest":
                 verdict = checker._run_step(base, scheme, tokens, step, timeout)
             elif step["protocol"] == "graphql":
                 verdict = checker._gql_run_step(base, scheme, tokens, step, timeout)
             else:
+                _, method, payload = prepared["steps"][id(original)]
                 verdict = checker._grpc_run_step(
-                    grpc, channel, manifest, prepared, tokens, prepared["steps"][id(step)], timeout
+                    grpc, channel, manifest, prepared, tokens, (step, method, payload), timeout
                 )
             if verdict != CONFIRMED:
                 break
-        statuses[bug["id"]] = verdict
+        return verdict
+
+    statuses = {}
+    for bug in checker._ordered(manifest["bugs"]):
+        statuses[bug["id"]] = judge_one(bug, None)
+    if fresh is not None:
+        checker._merge_fresh(manifest, fixed, statuses, lambda bug: judge_one(bug, fresh))
     return statuses
 
 
@@ -174,11 +192,12 @@ def _judge(grpc, base, address, manifest, prepared, fixed, wait, timeout, proc=N
         return checker._report(_target(base, address), manifest, statuses, fixed), False
     channel = grpc.insecure_channel(address, options=checker.CHANNEL_OPTIONS) if address is not None else None
     try:
-        tokens = _tokens(grpc, channel, base, manifest, prepared, timeout)
-        if tokens is None:
+        ready_tokens = _tokens(grpc, channel, base, manifest, prepared, timeout)
+        if ready_tokens is None:
             statuses = {b["id"]: NO_RESPONSE for b in manifest["bugs"]}
         else:
-            statuses = _run_steps(grpc, channel, base, manifest, prepared, tokens, timeout)
+            tokens, fresh = ready_tokens
+            statuses = _run_steps(grpc, channel, base, manifest, prepared, tokens, timeout, fixed, fresh)
     finally:
         if channel is not None:
             channel.close()

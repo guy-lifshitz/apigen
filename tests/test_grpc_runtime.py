@@ -550,8 +550,10 @@ def test_grpc_every_service_refuses_missing_and_bad_tokens():
             ]
         bad.append(("no metadata", None))
         first = {}
+        # Registration, like sign-in, needs no token, so it is skipped; the next method of that service is taken.
+        open_paths = {info.g["login_method"], info.m.get("register")}
         for meth in info.schema.methods:
-            if meth.path != info.g["login_method"] and meth.service not in first:
+            if meth.path not in open_paths and meth.service not in first:
                 first[meth.service] = meth.path
         paths = list(first.values()) + [info.g["stream_method"]]
         ctx.check(len(first) >= 3, "expected one method per service, got %d services" % len(first))

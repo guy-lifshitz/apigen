@@ -130,6 +130,16 @@ def health():
     return {"status": "ok"}'''
 
 
+REGISTER_MUTATION = '''    @strawberry.mutation
+    def %s(self, info: Info, @@login_user_field@@: str, @@login_password_field@@: str) -> Optional[User]:
+        if not @@login_user_field@@.strip() or not @@login_password_field@@:
+            raise GraphQLError("invalid input", extensions={"code": "INVALID_INPUT"})
+        row = add_account(@@login_user_field@@, @@login_password_field@@, "@@user_role@@")
+        if row is None:
+            raise GraphQLError("name taken", extensions={"code": "NAME_TAKEN"})
+        return make_user(row)'''
+
+
 def _pytype(kind):
     return "int" if kind == "int" else "str"
 
@@ -353,6 +363,8 @@ def _mutation_methods(plan, gate, limited, once, owner_on, role_on):
         ]
     me.append('        return make_user(update_row("users", user["id"], changes))')
     out = ["\n".join(me)] if mixed else [_login_mutation(ops, limited), "\n".join(me)]
+    if "register" in ops and not mixed:
+        out.insert(1, REGISTER_MUTATION % ops["register"])
     for res in resources:
         key = res["key"]
         typ = gql.type_name(key)
@@ -457,6 +469,8 @@ def _main(plan):
     if jwt:
         blocks.append('JWT_KEY = b"%s"' % plan["auth"]["jwt_key"])
     blocks.append(render.DB_BLOCK)
+    if plan["register"]:
+        blocks.append(render.ACCOUNT_BLOCK)
     if limited:
         blocks.append(render.LIMITER_STATE)
     blocks.append(_jwt_funcs() if jwt else _apikey_funcs())
@@ -490,6 +504,8 @@ def _main(plan):
     if mixed:
         blocks.append(render.USER_MODELS.split("\n\n\n")[1])
         blocks.append(render.LOGIN_LIMITED if limited else render.LOGIN_OPEN)
+        if plan["register"]:
+            blocks.append(render.REGISTER_ROUTE)
     return render.fill_names("\n\n\n".join(blocks) + "\n", plan["names"])
 
 

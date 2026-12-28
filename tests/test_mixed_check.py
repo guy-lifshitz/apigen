@@ -677,15 +677,38 @@ def test_only_the_grpc_listener_down_leaves_the_rest_step_judged(trees):
 # ---------------------------------------------------------------- stub servers
 
 
+def _account_id(name):
+    """A stable id for a registered account; both stubs derive it from the name, so no state is shared."""
+    return 1000 + sum(name.encode("utf-8")) % 1000
+
+
+def _text_field(number, text):
+    raw = text.encode("utf-8")
+    return bytes([(number << 3) | 2, len(raw)]) + raw
+
+
+def _user_message(name, role):
+    """The User message of a registered account: id, login name, role, display name."""
+    ident = _account_id(name)  # below 2000, so the varint is one or two bytes
+    varint = bytes([(ident & 0x7F) | 0x80, ident >> 7]) if ident >= 128 else bytes([ident])
+    return b"\x08" + varint + _text_field(2, name) + _text_field(3, role) + _text_field(4, name)
+
+
 class _HttpStub:
-    """HTTP side: health and the REST login; a name that is not a user is refused with 401."""
+    """HTTP side: health, the REST registration and the REST login.
+
+    A name that is neither a user nor a registered account is refused with 401; a registered account signs in
+    with the password it registered with.
+    """
 
     def __init__(self, manifest):
         users = {u["username"] for u in manifest["users"]}
         nm = manifest["names"]
         login_path = manifest["auth"]["login_path"]
+        register_path = manifest.get("register") or None
         outer = self
         self.logins = []
+        self.registered = {}
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -710,10 +733,25 @@ class _HttpStub:
                     body = json.loads(self.rfile.read(size) or b"{}")
                 except ValueError:
                     body = {}
+                if register_path is not None and self.path == register_path and isinstance(body, dict):
+                    name = body.get(nm["login_user_field"])
+                    secret = body.get(nm["login_password_field"])
+                    if not isinstance(name, str) or not name or not isinstance(secret, str) or not secret:
+                        return self._send(422, {"detail": "invalid request"})
+                    outer.registered[name] = secret
+                    reply = {
+                        "id": _account_id(name),
+                        nm["login_user_field"]: name,
+                        nm["role_field"]: nm["user_role"],
+                        "display_name": name,
+                    }
+                    return self._send(201, reply)
                 if self.path == login_path and isinstance(body, dict):
                     name = body.get(nm["login_user_field"])
                     outer.logins.append(name)
                     if name in users:
+                        return self._send(200, {"token": "tok-" + name})
+                    if name in outer.registered and body.get(nm["login_password_field"]) == outer.registered[name]:
                         return self._send(200, {"token": "tok-" + name})
                     return self._send(401, {"detail": "invalid credentials"})
                 return self._send(404, {"detail": "not found"})
@@ -733,13 +771,20 @@ class _HttpStub:
 
 
 class _GrpcStub:
-    """gRPC side: health and me answer; every other data method gives the configured reply."""
+    """gRPC side: health and me answer; every other data method gives the configured reply.
+
+    The me method answers a registered account (a token whose name is not a listed user) with a User message
+    whose id is derived from the name, like the REST stub does at registration.
+    """
 
     def __init__(self, manifest, step=("abort", "INTERNAL")):
         import grpc
 
         self.grpc = grpc
         self.step = step
+        self.seeded = {u["username"] for u in manifest["users"]}
+        self.scheme = manifest["auth"]["scheme"]
+        self.role = manifest["names"]["user_role"]
         self.calls = []
         self.release = threading.Event()
         block = manifest["grpc"]
@@ -769,7 +814,16 @@ class _GrpcStub:
 
     def _me(self, path):
         def call(request, context):
-            self.calls.append((path, dict(context.invocation_metadata())))
+            md = dict(context.invocation_metadata())
+            self.calls.append((path, md))
+            if self.scheme == "jwt":
+                value = md.get("authorization", "")
+                value = value[len("Bearer ") :] if value.startswith("Bearer ") else ""
+            else:
+                value = md.get("x-api-key", "")
+            who = value[len("tok-") :] if value.startswith("tok-") else None
+            if who is not None and who not in self.seeded:
+                return _user_message(who, self.role)
             return SERVING
 
         return call
@@ -843,7 +897,8 @@ def test_permission_denied_is_not_confirmed_and_the_token_is_sent_with_the_schem
     users = {u["username"] for u in m["users"]}
     sent = [md.get(key) for path, md in stub.calls if path != HEALTH_PATH]
     assert sent and all(v is not None for v in sent), stub.calls[:3]
-    assert {v[len(prefix):] for v in sent if v.startswith(prefix)} <= {"tok-" + u for u in users}
+    # The me call of the freshly registered account carries that account's token as well.
+    assert {v[len(prefix):] for v in sent if v.startswith(prefix)} <= {"tok-" + u for u in users | set(web.registered)}
     assert set(web.logins) & users, web.logins
 
 

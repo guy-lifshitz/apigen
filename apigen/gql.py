@@ -57,6 +57,8 @@ def operation_names(drawn, resources, admin_routes):
         ops["update"][key] = "update" + pascal(parts)
         if res["delete"]:
             ops["delete"][key] = "delete" + pascal(parts)
+    if "register_path" in drawn:
+        ops["register"] = camel(words(drawn["register_path"]))
     prefix = words(drawn["admin_prefix"])
     admin = [
         camel(prefix + [drawn["admin_users_leaf"]]),
@@ -82,6 +84,8 @@ def _route(kind, resource, operation, path):
 def build_routes(path, ops, resources, admin_routes):
     routes = [{"method": "GET", "path": "/health", "kind": "health", "resource": None}]
     routes.append(_route("login", None, ops["login"], path))
+    if "register" in ops:
+        routes.append(_route("register", None, ops["register"], path))
     routes.append(_route("me_get", None, ops["me_get"], path))
     routes.append(_route("me_update", None, ops["me_update"], path))
     for res in resources:
@@ -257,9 +261,11 @@ def build(seed, drawn, users, resources, admin_routes, common, planted, mixed=Fa
         "routes": build_routes(path, ops, resources, admin_routes),
         "planted": all_planted,
         "bugs": bugs,
+        "register": ops.get("register"),
     }
     if mixed:
         del result["login_query"]
-        result["ops"] = {k: v for k, v in ops.items() if k != "login"}
-        result["routes"] = [r for r in result["routes"] if r["kind"] != "login"]
+        result["register"] = None
+        result["ops"] = {k: v for k, v in ops.items() if k not in ("login", "register")}
+        result["routes"] = [r for r in result["routes"] if r["kind"] not in ("login", "register")]
     return result

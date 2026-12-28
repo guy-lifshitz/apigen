@@ -1,5 +1,6 @@
 import json
 import re
+import secrets
 import shutil
 import tempfile
 import time
@@ -77,6 +78,10 @@ def _load_manifest(directory):
             raise TypeError("paths")
         if not isinstance(data["names"], dict):
             raise TypeError("names")
+        if data.get("register") is not None and (
+            not isinstance(data["register"], str) or not data["register"]
+        ):
+            raise TypeError("register")
         for key in ("login_user_field", "login_password_field"):
             if not isinstance(data["names"][key], str) or not data["names"][key]:
                 raise TypeError(key)
@@ -119,6 +124,134 @@ def _ordered(bugs):
     return [b for b in bugs if b["class"] not in LAST_CLASSES] + [
         b for b in bugs if b["class"] in LAST_CLASSES
     ]
+
+
+def merge_status(first, second, fixed):
+    if NO_RESPONSE in (first, second):
+        return NO_RESPONSE
+    if first == second:
+        return first
+    return CONFIRMED if fixed else NOT_CONFIRMED
+
+
+def _is_id(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _fresh_account():
+    return "apigen-" + secrets.token_hex(6), secrets.token_hex(8)
+
+
+def _fresh_eligible(manifest, bug):
+    cls = bug["class"]
+    if cls in ("bola", "mass_assignment", "bfla", "no_depth_limit"):
+        return True
+    if cls != "data_exposure":
+        return False
+    for route in manifest["routes"]:
+        if route["kind"] != "me_get":
+            continue
+        if route.get("operation"):
+            if bug.get("operation") == route["operation"]:
+                return True
+        elif bug.get("route") == route["path"]:
+            return True
+    return False
+
+
+def _fresh_step(step, name):
+    if step.get("as") is None:
+        return step
+    out = dict(step)
+    out["as"] = name
+    return out
+
+
+def _fresh_bug(bug, name):
+    out = dict(bug)
+    out["repro"] = [_fresh_step(step, name) for step in bug["repro"]]
+    return out
+
+
+def _merge_fresh(manifest, fixed, statuses, judge):
+    eligible = [b for b in _ordered(manifest["bugs"]) if _fresh_eligible(manifest, b)]
+    ordered = [b for b in eligible if b["class"] != "mass_assignment"] + [
+        b for b in eligible if b["class"] == "mass_assignment"
+    ]
+    for bug in ordered:
+        statuses[bug["id"]] = merge_status(statuses[bug["id"]], judge(bug), fixed)
+
+
+def _rest_registered(base, manifest, name, secret, timeout):
+    names = manifest["names"]
+    status, raw = runner.http_request(
+        "POST",
+        base + manifest["register"],
+        {names["login_user_field"]: name, names["login_password_field"]: secret},
+        None,
+        timeout,
+    )
+    if status != 201:
+        return False
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        return False
+    return isinstance(body, dict) and _is_id(body.get("id"))
+
+
+def _rest_login(base, manifest, name, secret, timeout):
+    names = manifest["names"]
+    status, raw = runner.http_request(
+        "POST",
+        base + manifest["auth"]["login_path"],
+        {names["login_user_field"]: name, names["login_password_field"]: secret},
+        None,
+        timeout,
+    )
+    if status != 200:
+        return None
+    try:
+        token = json.loads(raw.decode("utf-8")).get("token")
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        return None
+    if not isinstance(token, str) or not token:
+        return None
+    return token
+
+
+def _gql_registered(base, manifest, name, secret, timeout):
+    names = manifest["names"]
+    field = manifest["register"]
+    query = "mutation($user: String!, $password: String!) { %s(%s: $user, %s: $password) { id } }" % (
+        field, names["login_user_field"], names["login_password_field"],
+    )
+    status, body = _gql_post(
+        base, manifest["graphql"]["path"], query, {"user": name, "password": secret}, None, timeout
+    )
+    if status != 200 or body is None or body.get("errors"):
+        return False
+    data = body.get("data")
+    entry = data.get(field) if isinstance(data, dict) else None
+    return isinstance(entry, dict) and _is_id(entry.get("id"))
+
+
+def _gql_login(base, manifest, name, secret, timeout):
+    login_op = next((r.get("operation") for r in manifest["routes"] if r["kind"] == "login"), None)
+    if not isinstance(login_op, str):
+        return None
+    block = manifest["graphql"]
+    status, body = _gql_post(
+        base, block["path"], block["login_query"], {"user": name, "password": secret}, None, timeout
+    )
+    if status != 200 or body is None or body.get("errors"):
+        return None
+    data = body.get("data")
+    entry = data.get(login_op) if isinstance(data, dict) else None
+    token = entry.get("token") if isinstance(entry, dict) else None
+    if not isinstance(token, str) or not token:
+        return None
+    return token
 
 
 def _is_graphql(manifest):
@@ -168,7 +301,20 @@ def _gql_precheck(base, manifest, wait, timeout, proc=None):
         if status != 200 or body is None or body.get("errors") or not isinstance(body.get("data"), dict):
             return None
         tokens[name] = token
-    return tokens
+    fresh = None
+    if manifest.get("register") is not None:
+        fresh, secret = _fresh_account()
+        if not _gql_registered(base, manifest, fresh, secret, timeout):
+            return None
+        token = _gql_login(base, manifest, fresh, secret, timeout)
+        if token is None:
+            return None
+        status, body = _gql_post(
+            base, block["path"], block["me_query"], None, _headers(scheme, token), timeout
+        )
+        if status == 200 and body is not None and not body.get("errors") and isinstance(body.get("data"), dict):
+            tokens[fresh] = token
+    return tokens, fresh
 
 
 def _gql_judge_body(expect, body):
@@ -294,7 +440,21 @@ def _precheck(base, manifest, wait, timeout, proc=None):
         if status != 200:
             return None
         tokens[name] = token
-    return tokens
+    fresh = None
+    if manifest.get("register") is not None:
+        fresh, secret = _fresh_account()
+        if not _rest_registered(base, manifest, fresh, secret, timeout):
+            return None
+        token = _rest_login(base, manifest, fresh, secret, timeout)
+        if token is None:
+            return None
+        status, _ = runner.http_request(
+            "GET", base + _me_path(manifest), None, _headers(scheme, token), timeout
+        )
+        if status != 200:
+            return None
+        tokens[fresh] = token
+    return tokens, fresh
 
 
 def _run_step(base, scheme, tokens, step, timeout):
@@ -370,23 +530,29 @@ def _all_no_response(base, manifest, fixed):
 def _judge(base, manifest, fixed, wait, timeout, proc=None):
     graphql = _is_graphql(manifest)
     if graphql:
-        tokens = _gql_precheck(base, manifest, wait, timeout, proc)
+        prepared = _gql_precheck(base, manifest, wait, timeout, proc)
     else:
-        tokens = _precheck(base, manifest, wait, timeout, proc)
-    if tokens is None:
+        prepared = _precheck(base, manifest, wait, timeout, proc)
+    if prepared is None:
         return None
+    tokens, fresh = prepared
     scheme = manifest["auth"]["scheme"]
-    statuses = {}
-    for bug in _ordered(manifest["bugs"]):
+
+    def judge_one(bug):
         if graphql:
             verdict = CONFIRMED
             for step in bug["repro"]:
                 verdict = _gql_run_step(base, scheme, tokens, step, timeout)
                 if verdict != CONFIRMED:
                     break
-            statuses[bug["id"]] = verdict
-        else:
-            statuses[bug["id"]] = _judge_bug(base, scheme, tokens, bug, timeout)
+            return verdict
+        return _judge_bug(base, scheme, tokens, bug, timeout)
+
+    statuses = {}
+    for bug in _ordered(manifest["bugs"]):
+        statuses[bug["id"]] = judge_one(bug)
+    if fresh is not None:
+        _merge_fresh(manifest, fixed, statuses, lambda bug: judge_one(_fresh_bug(bug, fresh)))
     return _report(base, manifest, statuses, fixed)
 
 
@@ -511,7 +677,10 @@ def _grpc_prepare(directory, manifest, fixed=False):
         _grpc_subset(model, built)
         model = built
     try:
-        for name in (block["login_method"], block["me_method"]):
+        listed = [block["login_method"], block["me_method"]]
+        if manifest.get("register") is not None:
+            listed.append(manifest["register"])
+        for name in listed:
             _grpc_method(table, name)
         for bug in manifest["bugs"]:
             for step in bug["repro"]:
@@ -522,6 +691,14 @@ def _grpc_prepare(directory, manifest, fixed=False):
         creds = {u["username"]: u["password"] for u in manifest["users"]}
         names = manifest["names"]
         me_payload = protoschema.encode(model, me["request"], {})
+        register = None
+        if manifest.get("register") is not None:
+            register = _grpc_method(table, manifest["register"])
+            protoschema.encode(
+                model,
+                register["request"],
+                {names["login_user_field"]: "apigen-trial", names["login_password_field"]: "trial"},
+            )
         logins = {}
         for who in _used_users(manifest):
             if who in creds:
@@ -543,6 +720,7 @@ def _grpc_prepare(directory, manifest, fixed=False):
         prepared = {
             "model": model,
             "login": login,
+            "register": register,
             "me_payload": me_payload,
             "logins": logins,
             "steps": steps,
@@ -635,7 +813,46 @@ def _grpc_tokens(grpc, channel, address, manifest, prepared, timeout):
         if status != "OK":
             return None
         tokens[who] = token
-    return tokens
+    fresh = None
+    if prepared.get("register") is not None:
+        fresh, secret = _fresh_account()
+        names = manifest["names"]
+        fields = {names["login_user_field"]: fresh, names["login_password_field"]: secret}
+        try:
+            register_payload = protoschema.encode(model, prepared["register"]["request"], fields)
+            login_payload = protoschema.encode(model, prepared["login"]["request"], fields)
+        except ValueError:
+            return None
+        status, replies = _grpc_invoke(
+            grpc, channel, manifest["register"], False, register_payload, (), timeout
+        )
+        if status != "OK" or not replies:
+            return None
+        try:
+            created = protoschema.decode(model, prepared["register"]["reply"], replies[0])
+        except ValueError:
+            return None
+        if not _is_id(created.get("id")):
+            return None
+        status, replies = _grpc_invoke(
+            grpc, channel, manifest["grpc"]["login_method"], False, login_payload, (), timeout
+        )
+        if status != "OK" or not replies:
+            return None
+        try:
+            token = protoschema.decode(model, prepared["login"]["reply"], replies[0]).get("token")
+        except ValueError:
+            return None
+        if not isinstance(token, str) or not token:
+            return None
+        status, _ = _grpc_invoke(
+            grpc, channel, manifest["grpc"]["me_method"], False, prepared["me_payload"],
+            _grpc_metadata(scheme, token), timeout,
+        )
+        if status != "OK":
+            return None
+        tokens[fresh] = token
+    return tokens, fresh
 
 
 def _grpc_unmet(expect, values):
@@ -688,17 +905,25 @@ def _grpc_judge(grpc, address, manifest, prepared, fixed, wait, timeout, proc=No
         return None
     channel = grpc.insecure_channel(address, options=CHANNEL_OPTIONS)
     try:
-        tokens = _grpc_tokens(grpc, channel, address, manifest, prepared, timeout)
-        if tokens is None:
+        ready = _grpc_tokens(grpc, channel, address, manifest, prepared, timeout)
+        if ready is None:
             return None
-        statuses = {}
-        for bug in _ordered(manifest["bugs"]):
+        tokens, fresh = ready
+
+        def judge_one(bug, who):
             verdict = CONFIRMED
-            for item in prepared["steps"][bug["id"]]:
+            for step, method, payload in prepared["steps"][bug["id"]]:
+                item = (_fresh_step(step, who) if who is not None else step, method, payload)
                 verdict = _grpc_run_step(grpc, channel, manifest, prepared, tokens, item, timeout)
                 if verdict != CONFIRMED:
                     break
-            statuses[bug["id"]] = verdict
+            return verdict
+
+        statuses = {}
+        for bug in _ordered(manifest["bugs"]):
+            statuses[bug["id"]] = judge_one(bug, None)
+        if fresh is not None:
+            _merge_fresh(manifest, fixed, statuses, lambda bug: judge_one(bug, fresh))
         return _report(address, manifest, statuses, fixed)
     finally:
         channel.close()

@@ -25,7 +25,7 @@ APP_FILES = {
 }
 MANIFEST_KEYS = {
     "schema", "seed", "variant", "domain", "protocol", "names", "auth", "prefix",
-    "routes", "users", "seed_objects", "bugs", "grpc",
+    "routes", "users", "seed_objects", "bugs", "grpc", "register",
 }
 GRPC_BLOCK_KEYS = {"package", "proto_file", "reflection", "login_method", "me_method", "stream_method"}
 BUG_KEYS = {"id", "class", "route", "method", "repro"}
@@ -184,6 +184,44 @@ def _services(seed):
         admin.append((name, "Empty", "RecountReply", False, "admin", item["resource"]))
     out.append(("AdminService", admin))
     return out
+
+
+def _register_name(seed):
+    """Method name of the registration route, or None when the seed has no registration."""
+    path = _plan(seed)["names"].get("register_path")
+    return _pascal(_words(path)) if path else None
+
+
+def _drop_register_method(services, seed):
+    """The services without the registration method; it must be in SessionService exactly when the seed has one."""
+    name = _register_name(seed)
+    found = 0
+    out = []
+    for service, methods in services:
+        kept = []
+        for method in methods:
+            if name is not None and service == "SessionService" and method == (name, "LoginRequest", "User", False):
+                found += 1
+            else:
+                kept.append(method)
+        out.append((service, kept))
+    assert found == (0 if name is None else 1), (seed, name, found)
+    return out
+
+
+def _drop_register_route(routes, seed):
+    """The routes without the registration entry; one entry of kind register exactly when the seed has one."""
+    name = _register_name(seed)
+    entries = [r for r in routes if r["kind"] == "register"]
+    if name is None:
+        assert entries == [], seed
+    else:
+        want = {
+            "method": "GRPC", "path": "/%s.SessionService/%s" % (_package(seed), name),
+            "kind": "register", "resource": None,
+        }
+        assert entries == [want], (seed, entries)
+    return [r for r in routes if r["kind"] != "register"]
 
 
 def _paths(seed):
@@ -696,7 +734,7 @@ def test_routes_and_method_names_equal_the_naming_table_over_200_seeds():
     total = 0
     for seed in SEEDS:
         want = _expected_routes(seed)
-        assert _gm(seed)["routes"] == want, seed
+        assert _drop_register_route(_gm(seed)["routes"], seed) == want, seed
         total += len(want)
         services = _services(seed)
         assert len({s for s, _ in services}) == len(services), seed
@@ -745,7 +783,7 @@ def test_proto_text_equals_the_plan_in_both_variants_seeds_0_19(grpc_trees):
             assert got["syntax"] == "proto3" and got["package"] == want["package"], tag
             assert got["package"] == _gm(seed, fixed)["grpc"]["package"], tag
             assert sorted(got["messages"]) == sorted(want["messages"]), tag
-            assert got["services"] == want["services"], tag
+            assert _drop_register_method(got["services"], seed) == want["services"], tag
             planted = {} if fixed else _plan(seed)["planted"]
             n = _plan(seed)["names"]
             wanted_last = []
@@ -959,7 +997,7 @@ def test_parse_agrees_with_the_compiled_descriptor_seeds_0_9(compiled):
             want = _expected_proto_view(seed, fixed)
             assert parsed["package"] == want["package"], (seed, fixed)
             assert sorted(parsed["messages"]) == sorted(want["messages"]), (seed, fixed)
-            assert parsed["services"] == want["services"], (seed, fixed)
+            assert _drop_register_method(parsed["services"], seed) == want["services"], (seed, fixed)
 
 
 def test_file_descriptor_equals_the_protoc_descriptor_seeds_0_9(compiled):

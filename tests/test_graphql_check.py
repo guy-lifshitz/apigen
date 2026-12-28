@@ -219,17 +219,47 @@ def test_ac18_unknown_protocol_in_manifest_is_usage_error(trees, tmp_path, proto
     assert "RESULT" not in r.stdout, r.stdout
 
 
+def _account_id(name):
+    """A stable id for a registered account, derived from its name so that no state is shared."""
+    return 1000 + sum(name.encode("utf-8")) % 1000
+
+
+def _register_prefix(manifest):
+    """Text every registration mutation starts with, or None when the manifest has no registration."""
+    field = manifest.get("register")
+    if not field:
+        return None
+    return "mutation($user: String!, $password: String!) { %s(" % field
+
+
 class _GqlStub:
     def __init__(self, manifest, step_reply, login_reply=None, me_reply=None):
-        """Each reply is (status, body bytes); step_reply may also be a callable taking the request body."""
+        """Each reply is (status, body bytes); step_reply may also be a callable taking the request body.
+
+        When the manifest has a registration, the stub answers it like the application: success with a new id,
+        and the me query of a registered account carries that id.
+        """
         gq = manifest["graphql"]
         path = gq["path"]
         login_query = gq["login_query"]
         me_query = gq["me_query"]
         login_op = _op(manifest, "login")
         me_op = _op(manifest, "me_get")
+        register_field = manifest.get("register") or None
+        register_prefix = _register_prefix(manifest)
+        header_name = "authorization" if manifest["auth"]["scheme"] == "jwt" else "x-api-key"
+        users = {u["username"] for u in manifest["users"]}
+        registered = set()
         self.requests = []
         stub = self
+
+        def caller(headers):
+            """Name of the account whose token the request carries, or None."""
+            lowered = {k.lower(): v for k, v in headers.items()}
+            value = lowered.get(header_name, "")
+            if header_name == "authorization":
+                value = value[len("Bearer ") :] if value.startswith("Bearer ") else ""
+            return value[len("tok-") :] if value.startswith("tok-") else None
 
         class H(BaseHTTPRequestHandler):
             def _send(self, status, body):
@@ -268,7 +298,21 @@ class _GqlStub:
                     if me_reply is not None:
                         self._send(*me_reply)
                         return
-                    self._send(200, json.dumps({"data": {me_op: {"id": 1}}}).encode())
+                    who = caller(self.headers)
+                    ident = _account_id(who) if who in registered and who not in users else 1
+                    self._send(200, json.dumps({"data": {me_op: {"id": ident}}}).encode())
+                elif (
+                    register_prefix is not None
+                    and isinstance(query, str)
+                    and query.startswith(register_prefix)
+                ):
+                    name = (body.get("variables") or {}).get("user")
+                    if not isinstance(name, str) or not name:
+                        self._send(200, ERRORS_BODY)
+                        return
+                    registered.add(name)
+                    reply = {"data": {register_field: {"id": _account_id(name)}}}
+                    self._send(200, json.dumps(reply).encode())
                 else:
                     status, payload = step_reply(body) if callable(step_reply) else step_reply
                     self._send(status, payload)
@@ -465,6 +509,9 @@ def _edit_manifest(manifest, new_path):
         return new_path if value == old_path else value
 
     m["graphql"]["path"] = new_path
+    if m.get("register"):
+        # The registration mutation is one of the renamed operations, so the manifest value follows it.
+        m["register"] = mapping[m["register"]]
     m["graphql"]["login_query"] = ren(m["graphql"]["login_query"])
     m["graphql"]["me_query"] = ren(m["graphql"]["me_query"])
     m["auth"]["login_path"] = path(m["auth"]["login_path"])
@@ -507,14 +554,32 @@ def test_ac18_stub_edited_manifest_path_and_names_come_from_the_manifest(manifes
     step_queries = {s["json"]["query"] for b in m["bugs"] for s in b["repro"]}
     first_queries = {b["repro"][0]["json"]["query"] for b in m["bugs"]}
     seen = [b["query"] for _, _, b in posts]
-    assert set(seen) <= step_queries | {login_query, me_query}, set(seen) - step_queries
+    register_prefix = _register_prefix(m)
+    # The registration mutation of the fresh account is sent too; it must carry the edited field name.
+    registers = {q for q in seen if register_prefix and q.startswith(register_prefix)}
+    assert bool(registers) == bool(register_prefix), (registers, register_prefix)
+    assert set(seen) <= step_queries | {login_query, me_query} | registers, set(seen) - step_queries
     assert first_queries <= set(seen), first_queries - set(seen)
     creds = {u["username"]: u["password"] for u in m["users"]}
     nm = m["names"]
     logins = [b for _, _, b in posts if b["query"] == login_query]
     assert logins
+    # Accounts registered so far in the request log, with the password used for each.
+    registered = {}
+    for _, _, b in posts:
+        if register_prefix and b["query"].startswith(register_prefix):
+            registered[b["variables"]["user"]] = b["variables"]["password"]
+        elif b["query"] == login_query:
+            name = b["variables"]["user"]
+            if name in creds:
+                expected = creds[name]
+            else:
+                # A name unknown to the manifest is only valid for an account registered earlier.
+                assert register_prefix, name
+                assert name in registered, name
+                expected = registered[name]
+            assert b["variables"] == {"user": name, "password": expected}
     for b in logins:
-        assert b["variables"] == {"user": b["variables"]["user"], "password": creds[b["variables"]["user"]]}
         assert set(b["variables"]) == {"user", "password"}
         assert nm["login_user_field"] not in b["variables"]
     me_requests = [(h, b) for _, h, b in posts if b["query"] == me_query]

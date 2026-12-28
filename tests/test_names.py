@@ -360,7 +360,12 @@ def test_ac3_same_names_in_vulnerable_and_fixed_seeds_0_19():
         mv, mf = _manifest(seed, False), _manifest(seed, True)
         nv, nf = _names_of(mv), _names_of(mf)
         assert nv == nf, f"seed {seed}: names differ between variants"
-        assert mod.build_names(seed, mv["domain"]) == nv, f"seed {seed}: build_names differs from manifest"
+        from apigen.prng import Stream
+
+        drawn = dict(nv)
+        path = drawn.pop("register_path", None)
+        assert (path is not None) == Stream(seed, "register").chance(2, 3), f"seed {seed}: registration path"
+        assert mod.build_names(seed, mv["domain"]) == drawn, f"seed {seed}: build_names differs from manifest"
         assert set(ITEMS) <= set(nv)
 
 

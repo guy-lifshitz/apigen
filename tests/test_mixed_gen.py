@@ -342,10 +342,31 @@ def test_mixed_plan_drops_login_from_the_data_protocol_and_adds_rest_login(seed)
         base = _plan(seed, fixed, data)
         for key in ("seed", "variant", "domain", "names", "users", "resources", "admin_routes"):
             assert plan[key] == base[key], key
+        register_path = plan["names"].get("register_path")
+        registered = [r for r in plan["routes"] if r["kind"] == "register"]
+        if register_path:
+            want = {"method": "POST", "path": plan["prefix"] + register_path, "kind": "register",
+                    "resource": None, "protocol": "rest"}
+            assert registered == [want]
+        else:
+            assert registered == []
         if data == "graphql":
             g = plan["graphql"]
             assert "login_query" not in g
             assert "login" not in g["ops"]
+            if register_path:
+                words = [w.lower() for w in re.findall("[A-Za-z0-9]+", register_path)]
+                field = words[0] + "".join(w[:1].upper() + w[1:] for w in words[1:])
+                pending, flat = [g["ops"]], []
+                while pending:
+                    item = pending.pop()
+                    if isinstance(item, dict):
+                        pending.extend(item.values())
+                    elif isinstance(item, list):
+                        pending.extend(item)
+                    else:
+                        flat.append(item)
+                assert field not in flat
             assert g["path"] == base["graphql"]["path"]
         else:
             msgs = {m["name"] for m in plan["grpc"]["messages"]}
@@ -353,7 +374,9 @@ def test_mixed_plan_drops_login_from_the_data_protocol_and_adds_rest_login(seed)
             session = next(s for s in plan["grpc"]["services"] if s["name"] == "SessionService")
             base_session = next(s for s in base["grpc"]["services"] if s["name"] == "SessionService")
             assert [m["kind"] for m in session["methods"]] == ["me_get", "me_update"]
-            assert [m for m in session["methods"]] == [m for m in base_session["methods"] if m["kind"] != "login"]
+            assert [m for m in session["methods"]] == [
+                m for m in base_session["methods"] if m["kind"] not in ("login", "register")
+            ]
 
 
 @pytest.mark.parametrize("seed", range(20))
@@ -429,7 +452,7 @@ def _expected_manifest_parts(seed, fixed):
         routes.append({"method": "GRPC", "path": HEALTH_PATH, "kind": "health", "resource": None,
                        "protocol": "grpc"})
     for r in base["routes"]:
-        if r["kind"] in ("login", "health"):
+        if r["kind"] in ("login", "health", "register"):
             continue
         routes.append(dict(r, protocol=data))
     bugs = []
@@ -465,7 +488,7 @@ def test_manifest_shape(seed):
         m = _manifest(seed, fixed, "mixed")
         assert set(m) == {
             "schema", "seed", "variant", "domain", "protocol", "names", "auth", "prefix", "routes", "users",
-            "seed_objects", "bugs", "mixed", data,
+            "seed_objects", "bugs", "mixed", data, "register",
         }
         assert m["protocol"] == "mixed"
         assert m["schema"] == 1
@@ -477,7 +500,11 @@ def test_manifest_shape(seed):
         else:
             want = {k: base["grpc"][k] for k in ("package", "proto_file", "reflection", "me_method", "stream_method")}
         assert m[data] == want
-        assert m["routes"] == routes
+        registered = [r for r in m["routes"] if r["kind"] == "register"]
+        want_register = [dict(r, protocol="rest") for r in rest["routes"] if r["kind"] == "register"]
+        assert registered == want_register
+        assert len(registered) == (1 if rest["names"].get("register_path") else 0)
+        assert [r for r in m["routes"] if r["kind"] != "register"] == routes
         assert [(b["id"], b["class"]) for b in m["bugs"]] == [(b["id"], b["class"]) for b in bugs]
         assert m["bugs"] == bugs
         got_classes = [b["class"] for b in m["bugs"]]
@@ -561,10 +588,22 @@ def test_fixed_tree_differs_from_vulnerable_tree_only_in_the_main_file_and_chang
 # ---------------------------------------------------------------- schemas
 
 
-def _strip_login(proto, login_name):
+def _strip_login(proto, login_name, register_name=None):
     text = re.sub(r"message Login(Request|Reply) \{[^}]*\}\n", "", proto)
-    lines = [ln for ln in text.splitlines() if not re.match(r"\s*rpc %s\(" % re.escape(login_name), ln)]
+    dropped = [login_name] + ([register_name] if register_name else [])
+    lines = [
+        ln for ln in text.splitlines()
+        if not any(re.match(r"\s*rpc %s\(" % re.escape(name), ln) for name in dropped)
+    ]
     return [ln for ln in lines if ln.strip()]
+
+
+def _register_method_name(seed):
+    """Pascal-case method name of the registration route of a seed, or None when it has none."""
+    path = _plan(seed, False, "rest")["names"].get("register_path")
+    if not path:
+        return None
+    return "".join(w[:1].upper() + w[1:] for w in re.findall("[a-z0-9]+", path.lower()))
 
 
 @pytest.mark.parametrize("seed", sorted(GRPC_DATA_SEEDS))
@@ -578,7 +617,11 @@ def test_mixed_proto_is_the_grpc_proto_without_login(trees, seed):
         login = _manifest(seed, fixed, "grpc")["grpc"]["login_method"].rsplit("/", 1)[1]
         assert "LoginRequest" not in mixed_proto and "LoginReply" not in mixed_proto
         assert "rpc %s(" % login not in mixed_proto
-        assert [ln for ln in mixed_proto.splitlines() if ln.strip()] == _strip_login(grpc_proto, login)
+        register = _register_method_name(seed)
+        if register:
+            assert "rpc %s(" % register in grpc_proto
+            assert "rpc %s(" % register not in mixed_proto
+        assert [ln for ln in mixed_proto.splitlines() if ln.strip()] == _strip_login(grpc_proto, login, register)
         assert mixed_proto.endswith("\n") and "\n\n\n" not in mixed_proto
         model = protoschema.parse(mixed_proto)
         assert model

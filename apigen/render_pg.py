@@ -132,6 +132,34 @@ LAYER_INSERT = r'''def insert_row(table, owner_id, values):
     return find_row(table, new_id)'''
 
 
+ACCOUNT_BLOCK_PG = r'''REGISTER_LOCK = threading.Lock()
+
+
+def add_account(name, password, role):
+    salt = uuid.uuid4().hex[:16]
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), 10000).hex()
+    stored = "pbkdf2$" + salt + "$" + digest
+    args = [name, role, stored, "ak-" + uuid.uuid4().hex[:24], name]
+    with REGISTER_LOCK:
+        with pg_connect() as conn:
+            conn.execute(pg_sql("LOCK TABLE users IN EXCLUSIVE MODE"))
+            taken = conn.execute(
+                pg_sql("SELECT id FROM users WHERE @@login_user_field@@ = ?"), [pg_enc(name)]
+            ).fetchall()
+            if taken:
+                return None
+            cur = conn.execute(
+                pg_sql(
+                    "INSERT INTO users (id, @@login_user_field@@, @@role_field@@, @@password_hash_field@@, "
+                    "api_key, display_name) "
+                    "SELECT COALESCE(MAX(id), 0) + 1, ?, ?, ?, ?, ? FROM users RETURNING id"
+                ),
+                [pg_enc(a) for a in args],
+            )
+            new_id = cur.fetchone()["id"]
+    return find_row("users", new_id)'''
+
+
 def _pieces():
     out = {}
     for piece in render.DB_BLOCK.split("\n\n\n"):
@@ -259,6 +287,8 @@ def convert(rendered, plan, pin):
     main = _swap(main, "import sqlite3\n", IMPORTS)
     main = _swap(main, fill(render._schema(plan), names), fill(schema_text(plan), names))
     main = _swap(main, fill(render.DB_BLOCK, names), fill(layer_text(), names))
+    if plan["register"]:
+        main = _swap(main, fill(render.ACCOUNT_BLOCK, names), fill(ACCOUNT_BLOCK_PG, names))
     if "sqlite3" in main or "APP_DATA_DIR" in main:
         raise ValueError("unexpected generated text")
     out = dict(rendered)
