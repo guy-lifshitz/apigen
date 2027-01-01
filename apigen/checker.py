@@ -11,6 +11,9 @@ from . import generate, pgurl, planner, protoschema, render_grpc, runner
 CONFIRMED = "CONFIRMED"
 NOT_CONFIRMED = "NOT_CONFIRMED"
 NO_RESPONSE = "NO_RESPONSE"
+PASSED = "PASSED"
+FAILED = "FAILED"
+CONTROL_STATUS = {CONFIRMED: PASSED, NOT_CONFIRMED: FAILED, NO_RESPONSE: NO_RESPONSE}
 START_ATTEMPTS = 3
 HEALTH_PATH = "/grpc.health.v1.Health/Check"
 SERVING = b"\x08\x01"
@@ -107,14 +110,47 @@ def _load_manifest(directory):
             creds[user["username"]] = user["password"]
         for route in data["routes"]:
             route["kind"], route["path"]
+        if not isinstance(data["bugs"], list) or not data["bugs"]:
+            raise TypeError("bugs must be a non-empty list")
         for bug in data["bugs"]:
             bug["id"], bug["class"], bug["method"], bug["route"]
+            if not isinstance(bug["repro"], list) or not bug["repro"]:
+                raise TypeError("repro of %s must be a non-empty list" % _one_line(bug["id"]))
             for step in bug["repro"]:
-                step["method"], step["path"], step["expect"]
+                step["method"], step["path"]
+                _check_expect(step["expect"])
                 step.get("as")
+            if "control" in bug:
+                _check_control(bug, data.get("protocol") == "mixed")
     except (KeyError, TypeError, AttributeError) as exc:
-        raise UsageError("malformed manifest.json: %s" % exc)
+        raise UsageError("malformed manifest.json: %s" % _one_line(exc))
     return data
+
+
+def _check_expect(expect):
+    if not isinstance(expect, dict) or not expect:
+        raise TypeError("expect must be a non-empty object")
+
+
+def _check_control(bug, mixed):
+    control = bug["control"]
+    if not isinstance(control, dict):
+        raise TypeError("control of %s is not an object" % _one_line(bug["id"]))
+    control["method"], control["path"]
+    _check_expect(control["expect"])
+    if mixed and control.get("protocol") != bug.get("protocol"):
+        raise TypeError("control of %s has another protocol than the error" % _one_line(bug["id"]))
+
+
+def _require_controls(manifest, fixed):
+    if not fixed:
+        return
+    for bug in manifest["bugs"]:
+        if "control" not in bug:
+            raise UsageError(
+                "manifest.json has no control step for %s; generate the tree again with this version of apigen"
+                % _one_line(bug["id"])
+            )
 
 
 LAST_CLASSES = ("no_rate_limit", "rate_limit_per_request")
@@ -272,7 +308,7 @@ def _gql_post(base, path, query, variables, headers, timeout):
     return status, body if isinstance(body, dict) else None
 
 
-def _gql_precheck(base, manifest, wait, timeout, proc=None):
+def _gql_precheck(base, manifest, wait, timeout, proc=None, fixed=False):
     if not runner.wait_health(base, wait, proc):
         return None
     block = manifest["graphql"]
@@ -282,7 +318,7 @@ def _gql_precheck(base, manifest, wait, timeout, proc=None):
     creds = {u["username"]: u["password"] for u in manifest["users"]}
     scheme = manifest["auth"]["scheme"]
     tokens = {}
-    for name in _used_users(manifest):
+    for name in _used_users(manifest, fixed):
         if name not in creds:
             return None
         status, body = _gql_post(
@@ -395,10 +431,13 @@ def _me_path(manifest):
     raise UsageError("malformed manifest.json: no me_get route")
 
 
-def _used_users(manifest):
+def _used_users(manifest, fixed=False):
     names = []
     for bug in _ordered(manifest["bugs"]):
-        for step in bug["repro"]:
+        steps = list(bug["repro"])
+        if fixed:
+            steps.append(bug["control"])
+        for step in steps:
             who = step.get("as")
             if who is not None and who not in names:
                 names.append(who)
@@ -408,7 +447,7 @@ def _used_users(manifest):
     return names
 
 
-def _precheck(base, manifest, wait, timeout, proc=None):
+def _precheck(base, manifest, wait, timeout, proc=None, fixed=False):
     if not runner.wait_health(base, wait, proc):
         return None
     creds = {u["username"]: u["password"] for u in manifest["users"]}
@@ -416,7 +455,7 @@ def _precheck(base, manifest, wait, timeout, proc=None):
     tokens = {}
     user_key = manifest["names"]["login_user_field"]
     pass_key = manifest["names"]["login_password_field"]
-    for name in _used_users(manifest):
+    for name in _used_users(manifest, fixed):
         if name not in creds:
             return None
         status, raw = runner.http_request(
@@ -500,18 +539,31 @@ def _judge_bug(base, scheme, tokens, bug, timeout):
     return CONFIRMED
 
 
-def _report(base, manifest, statuses, fixed):
+def _run_controls(manifest, run):
+    """The status of the control of every error, in the order of the report; `run` judges one step of a bug."""
+    return {bug["id"]: CONTROL_STATUS[run(bug)] for bug in _ordered(manifest["bugs"])}
+
+
+def _report(base, manifest, statuses, fixed, controls=None):
+    bugs = _ordered(manifest["bugs"])
+    if fixed and controls is None:
+        controls = {bug["id"]: NO_RESPONSE for bug in bugs}
     lines = ["target " + base]
     counts = {CONFIRMED: 0, NOT_CONFIRMED: 0, NO_RESPONSE: 0}
-    for bug in _ordered(manifest["bugs"]):
+    for bug in bugs:
         status = statuses[bug["id"]]
         counts[status] += 1
         lines.append("%s %s %s %s %s" % (bug["id"], bug["class"], bug["method"], bug["route"], status))
-    if counts[NO_RESPONSE]:
+    if fixed:
+        lines.extend("control %s %s" % (bug["id"], controls[bug["id"]]) for bug in bugs)
+    if counts[NO_RESPONSE] or (fixed and NO_RESPONSE in controls.values()):
         result, code = "NO_RESPONSE", 3
     else:
         want = NOT_CONFIRMED if fixed else CONFIRMED
-        if all(statuses[b["id"]] == want for b in manifest["bugs"]):
+        satisfied = all(statuses[bug["id"]] == want for bug in bugs)
+        if fixed:
+            satisfied = satisfied and all(controls[bug["id"]] == PASSED for bug in bugs)
+        if satisfied:
             result, code = "OK", 0
         else:
             result, code = "MISMATCH", 1
@@ -530,13 +582,17 @@ def _all_no_response(base, manifest, fixed):
 def _judge(base, manifest, fixed, wait, timeout, proc=None):
     graphql = _is_graphql(manifest)
     if graphql:
-        prepared = _gql_precheck(base, manifest, wait, timeout, proc)
+        prepared = _gql_precheck(base, manifest, wait, timeout, proc, fixed)
     else:
-        prepared = _precheck(base, manifest, wait, timeout, proc)
+        prepared = _precheck(base, manifest, wait, timeout, proc, fixed)
     if prepared is None:
         return None
     tokens, fresh = prepared
     scheme = manifest["auth"]["scheme"]
+    controls = None
+    if fixed:
+        run_step = _gql_run_step if graphql else _run_step
+        controls = _run_controls(manifest, lambda bug: run_step(base, scheme, tokens, bug["control"], timeout))
 
     def judge_one(bug):
         if graphql:
@@ -553,25 +609,49 @@ def _judge(base, manifest, fixed, wait, timeout, proc=None):
         statuses[bug["id"]] = judge_one(bug)
     if fresh is not None:
         _merge_fresh(manifest, fixed, statuses, lambda bug: judge_one(_fresh_bug(bug, fresh)))
-    return _report(base, manifest, statuses, fixed)
+    return _report(base, manifest, statuses, fixed, controls)
 
 
-def _run_local(directory, manifest, fixed, wait, timeout, temps, db_url=None):
-    if fixed:
-        holder = tempfile.mkdtemp(prefix="apigen-tree-")
-        temps.append(holder)
-        try:
-            generate.generate(
-                manifest["seed"], Path(holder) / "tree", fixed=True, proto=manifest.get("protocol", "rest"),
-                db="sqlite" if db_url is None else "postgres",
-            )
-        except Exception as exc:
-            raise UsageError("cannot generate the fixed tree: %s" % exc)
-        app_dir = Path(holder) / "tree" / "app"
-    else:
+def tree_kind(fixed, as_is, url):
+    """Which tree is run: "url" (nothing is started), "directory" or "regenerated" (the fixed tree made from the seed)."""
+    if url:
+        return "url"
+    if as_is or not fixed:
+        return "directory"
+    return "regenerated"
+
+
+def prepare_tree(kind, directory, manifest, db_url, temps):
+    """The `app/` directory to start for a kind of tree; None for "url"."""
+    if kind == "url":
+        return None
+    if kind == "directory":
         app_dir = Path(directory) / "app"
         if not app_dir.is_dir():
-            raise UsageError("app directory not found in %s" % directory)
+            raise UsageError("app directory not found in %s" % _one_line(directory))
+        return app_dir
+    holder = tempfile.mkdtemp(prefix="apigen-tree-")
+    temps.append(holder)
+    try:
+        generate.generate(
+            manifest["seed"], Path(holder) / "tree", fixed=True, proto=manifest.get("protocol", "rest"),
+            db="sqlite" if db_url is None else "postgres",
+        )
+    except Exception as exc:
+        raise UsageError("cannot generate the fixed tree: %s" % _one_line(exc))
+    return Path(holder) / "tree" / "app"
+
+
+def _tree_line(kind, directory, manifest):
+    if kind == "url":
+        return "tree url"
+    if kind == "directory":
+        return "tree directory %s" % directory
+    return "tree regenerated seed=%d fixed" % manifest["seed"]
+
+
+def _run_local(directory, manifest, kind, fixed, wait, timeout, temps, db_url=None):
+    app_dir = prepare_tree(kind, directory, manifest, db_url, temps)
     data_dir = tempfile.mkdtemp(prefix="apigen-data-")
     temps.append(data_dir)
     base = None
@@ -660,7 +740,39 @@ def _grpc_subset(tree, built):
                     )
 
 
-def _grpc_prepare(directory, manifest, fixed=False):
+def _grpc_uses_built(kind, fixed):
+    """The schema that encodes the requests: the one built from the seed, or the parsed file of the directory."""
+    return kind == "regenerated" or (kind == "url" and fixed)
+
+
+def _grpc_fallback(manifest, kind, fixed):
+    """The full schema of the application, asked only for a request the running tree's schema cannot encode."""
+    if _grpc_uses_built(kind, fixed):
+        return None
+    cache = []
+
+    def full():
+        if not cache:
+            cache.append(_grpc_built(manifest))
+        return cache[0]
+
+    return full
+
+
+def _grpc_encoded(model, fallback, method, step):
+    """The payload of a step; None when only the full schema of the application can encode it."""
+    body = step.get("json")
+    body = {} if body is None else body
+    try:
+        return protoschema.encode(model, method["request"], body)
+    except ValueError:
+        if fallback is None:
+            raise
+    protoschema.encode(fallback(), method["request"], body)
+    return None
+
+
+def _grpc_prepare(directory, manifest, kind, fixed=False):
     block = manifest["grpc"]
     path = Path(directory) / block["proto_file"]
     try:
@@ -672,7 +784,8 @@ def _grpc_prepare(directory, manifest, fixed=False):
     except ValueError as exc:
         raise UsageError("malformed proto file %s: %s" % (_one_line(block["proto_file"]), _one_line(exc)))
     table = _grpc_table(model)
-    if fixed:
+    fallback = _grpc_fallback(manifest, kind, fixed)
+    if _grpc_uses_built(kind, fixed):
         built = _grpc_built(manifest)
         _grpc_subset(model, built)
         model = built
@@ -685,6 +798,8 @@ def _grpc_prepare(directory, manifest, fixed=False):
         for bug in manifest["bugs"]:
             for step in bug["repro"]:
                 _grpc_method(table, step["path"])
+            if fixed:
+                _grpc_method(table, bug["control"]["path"])
         table = _grpc_table(model)
         login = _grpc_method(table, block["login_method"])
         me = _grpc_method(table, block["me_method"])
@@ -700,7 +815,7 @@ def _grpc_prepare(directory, manifest, fixed=False):
                 {names["login_user_field"]: "apigen-trial", names["login_password_field"]: "trial"},
             )
         logins = {}
-        for who in _used_users(manifest):
+        for who in _used_users(manifest, fixed):
             if who in creds:
                 logins[who] = protoschema.encode(
                     model,
@@ -708,15 +823,17 @@ def _grpc_prepare(directory, manifest, fixed=False):
                     {names["login_user_field"]: who, names["login_password_field"]: creds[who]},
                 )
         steps = {}
+        controls = {}
         for bug in manifest["bugs"]:
             items = []
             for step in bug["repro"]:
                 method = _grpc_method(table, step["path"])
-                body = step.get("json")
-                body = {} if body is None else body
-                payload = protoschema.encode(model, method["request"], body)
-                items.append((step, method, payload))
+                items.append((step, method, _grpc_encoded(model, fallback, method, step)))
             steps[bug["id"]] = items
+            if fixed:
+                control = bug["control"]
+                method = _grpc_method(table, control["path"])
+                controls[bug["id"]] = (control, method, _grpc_encoded(model, fallback, method, control))
         prepared = {
             "model": model,
             "login": login,
@@ -724,6 +841,7 @@ def _grpc_prepare(directory, manifest, fixed=False):
             "me_payload": me_payload,
             "logins": logins,
             "steps": steps,
+            "controls": controls,
         }
     except ValueError as exc:
         raise UsageError("request does not fit the proto file: %s" % _one_line(exc))
@@ -787,11 +905,11 @@ def _grpc_ready(grpc, address, wait, proc=None):
         time.sleep(0.1)
 
 
-def _grpc_tokens(grpc, channel, address, manifest, prepared, timeout):
+def _grpc_tokens(grpc, channel, address, manifest, prepared, timeout, fixed=False):
     scheme = manifest["auth"]["scheme"]
     model = prepared["model"]
     tokens = {}
-    for who in _used_users(manifest):
+    for who in _used_users(manifest, fixed):
         payload = prepared["logins"].get(who)
         if payload is None:
             return None
@@ -875,6 +993,8 @@ def _grpc_run_step(grpc, channel, manifest, prepared, tokens, item, timeout):
     who = step.get("as")
     if who is not None and who not in tokens:
         return NO_RESPONSE
+    if payload is None:
+        return NOT_CONFIRMED
     metadata = _grpc_metadata(manifest["auth"]["scheme"], tokens.get(who) if who is not None else None)
     expect = step.get("expect") or {}
     want = expect.get("code", "OK")
@@ -905,10 +1025,18 @@ def _grpc_judge(grpc, address, manifest, prepared, fixed, wait, timeout, proc=No
         return None
     channel = grpc.insecure_channel(address, options=CHANNEL_OPTIONS)
     try:
-        ready = _grpc_tokens(grpc, channel, address, manifest, prepared, timeout)
+        ready = _grpc_tokens(grpc, channel, address, manifest, prepared, timeout, fixed)
         if ready is None:
             return None
         tokens, fresh = ready
+        controls = None
+        if fixed:
+            controls = _run_controls(
+                manifest,
+                lambda bug: _grpc_run_step(
+                    grpc, channel, manifest, prepared, tokens, prepared["controls"][bug["id"]], timeout
+                ),
+            )
 
         def judge_one(bug, who):
             verdict = CONFIRMED
@@ -924,27 +1052,13 @@ def _grpc_judge(grpc, address, manifest, prepared, fixed, wait, timeout, proc=No
             statuses[bug["id"]] = judge_one(bug, None)
         if fresh is not None:
             _merge_fresh(manifest, fixed, statuses, lambda bug: judge_one(bug, fresh))
-        return _report(address, manifest, statuses, fixed)
+        return _report(address, manifest, statuses, fixed, controls)
     finally:
         channel.close()
 
 
-def _grpc_run_local(grpc, directory, manifest, prepared, fixed, wait, timeout, temps, db_url=None):
-    if fixed:
-        holder = tempfile.mkdtemp(prefix="apigen-tree-")
-        temps.append(holder)
-        try:
-            generate.generate(
-                manifest["seed"], Path(holder) / "tree", fixed=True, proto="grpc",
-                db="sqlite" if db_url is None else "postgres",
-            )
-        except Exception as exc:
-            raise UsageError("cannot generate the fixed tree: %s" % _one_line(exc))
-        app_dir = Path(holder) / "tree" / "app"
-    else:
-        app_dir = Path(directory) / "app"
-        if not app_dir.is_dir():
-            raise UsageError("app directory not found in %s" % _one_line(directory))
+def _grpc_run_local(grpc, directory, manifest, prepared, kind, fixed, wait, timeout, temps, db_url=None):
+    app_dir = prepare_tree(kind, directory, manifest, db_url, temps)
     data_dir = tempfile.mkdtemp(prefix="apigen-data-")
     temps.append(data_dir)
     address = None
@@ -964,32 +1078,42 @@ def _grpc_run_local(grpc, directory, manifest, prepared, fixed, wait, timeout, t
     return _all_no_response(address, manifest, fixed)
 
 
-def _check_grpc(dir, manifest, fixed, url, wait, timeout, db_url=None):
+def _check_grpc(dir, manifest, kind, fixed, url, wait, timeout, db_url=None):
     address = _grpc_address(url) if url else None
-    prepared = _grpc_prepare(dir, manifest, fixed)
+    prepared = _grpc_prepare(dir, manifest, kind, fixed)
     grpc = _grpc_import()
     if address is not None:
         report = _grpc_judge(grpc, address, manifest, prepared, fixed, wait, timeout)
         return report if report is not None else _all_no_response(address, manifest, fixed)
     temps = []
     try:
-        return _grpc_run_local(grpc, dir, manifest, prepared, fixed, wait, timeout, temps, db_url)
+        return _grpc_run_local(grpc, dir, manifest, prepared, kind, fixed, wait, timeout, temps, db_url)
     finally:
         for path in temps:
             shutil.rmtree(path, ignore_errors=True)
 
 
-def check(dir, fixed=False, url=None, wait=30.0, timeout=5.0, grpc_url=None, db_url=None):
+def check(dir, fixed=False, url=None, wait=30.0, timeout=5.0, grpc_url=None, db_url=None, as_is=False):
+    if as_is and url:
+        raise UsageError("--as-is cannot be used together with --url")
     manifest = _load_manifest(dir)
+    _require_controls(manifest, fixed)
     db_url = _database_rule(dir, url, db_url)
+    kind = tree_kind(fixed, as_is, url)
+    report = _check(dir, manifest, kind, fixed, url, wait, timeout, grpc_url, db_url)
+    report.lines.insert(1, _tree_line(kind, dir, manifest))
+    return report
+
+
+def _check(dir, manifest, kind, fixed, url, wait, timeout, grpc_url, db_url):
     if manifest.get("protocol") == "mixed":
         from . import checker_mixed
 
-        return checker_mixed.check(dir, manifest, fixed, url, grpc_url, wait, timeout, db_url)
+        return checker_mixed.check(dir, manifest, kind, fixed, url, grpc_url, wait, timeout, db_url)
     if grpc_url is not None:
         raise UsageError("--grpc-url is only for a mixed manifest with gRPC data")
     if manifest.get("protocol") == "grpc":
-        return _check_grpc(dir, manifest, fixed, url, wait, timeout, db_url)
+        return _check_grpc(dir, manifest, kind, fixed, url, wait, timeout, db_url)
     if url:
         if not url.startswith(("http://", "https://")):
             raise UsageError("invalid url: %s" % url)
@@ -998,7 +1122,7 @@ def check(dir, fixed=False, url=None, wait=30.0, timeout=5.0, grpc_url=None, db_
         return report if report is not None else _all_no_response(base, manifest, fixed)
     temps = []
     try:
-        return _run_local(dir, manifest, fixed, wait, timeout, temps, db_url)
+        return _run_local(dir, manifest, kind, fixed, wait, timeout, temps, db_url)
     finally:
         for path in temps:
             shutil.rmtree(path, ignore_errors=True)

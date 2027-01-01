@@ -625,7 +625,7 @@ def test_ac5_bug_entries_have_the_keys_and_steps_seeds_0_19():
                     F_CLASS: {"depth_limit", "description"},
                     G_CLASS: {"description"},
                 }.get(bug["class"], set())
-                assert set(bug) == BUG_KEYS | extra_keys, (tag, set(bug))
+                assert set(bug) - {"control"} == BUG_KEYS | extra_keys, (tag, set(bug))
                 assert bug["route"] == path and bug["method"] == "POST", tag
                 op, want = _expected_bug(seed, gm, index)
                 assert bug["operation"] == op, tag

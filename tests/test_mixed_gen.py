@@ -506,7 +506,9 @@ def test_manifest_shape(seed):
         assert len(registered) == (1 if rest["names"].get("register_path") else 0)
         assert [r for r in m["routes"] if r["kind"] != "register"] == routes
         assert [(b["id"], b["class"]) for b in m["bugs"]] == [(b["id"], b["class"]) for b in bugs]
-        assert m["bugs"] == bugs
+        assert [{k: v for k, v in b.items() if k != "control"} for b in m["bugs"]] == [
+            {k: v for k, v in b.items() if k != "control"} for b in bugs
+        ]
         got_classes = [b["class"] for b in m["bugs"]]
         assert got_classes.count(DEPTH) == (1 if data == "graphql" else 0), got_classes
         assert PER_REQUEST not in got_classes
@@ -526,7 +528,7 @@ def test_manifest_shape(seed):
                 if "protocol" in node:
                     found.add(path)
                 for k, v in node.items():
-                    if k != "protocol":
+                    if k not in ("protocol", "control"):
                         walk(v, path + (k,))
             elif isinstance(node, list):
                 for i, v in enumerate(node):

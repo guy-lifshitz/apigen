@@ -18,6 +18,7 @@ def _parser():
     chk = sub.add_parser("check", help="judge the listed errors against a running application")
     chk.add_argument("dir")
     chk.add_argument("--fixed", action="store_true")
+    chk.add_argument("--as-is", action="store_true", dest="as_is")
     chk.add_argument("--url")
     chk.add_argument("--grpc-url")
     chk.add_argument("--db-url")
@@ -37,10 +38,10 @@ def _cmd_new(args):
         info = generate.generate(args.seed, args.out, args.fixed, args.proto, args.db)
     except generate.OutDirNotEmpty as exc:
         sys.stderr.write("error: %s\n" % exc)
-        return 1
+        return 2
     except OSError as exc:
         sys.stderr.write("error: cannot write output: %s\n" % exc)
-        return 1
+        return 2
     sys.stdout.write(
         "generated seed=%d domain=%s variant=%s routes=%d bugs=%d\n"
         % (info["seed"], info["domain"], info["variant"], info["routes"], info["bugs"])
@@ -52,7 +53,7 @@ def _cmd_check(args):
     try:
         report = checker.check(
             args.dir, fixed=args.fixed, url=args.url, wait=args.wait, timeout=args.timeout,
-            grpc_url=args.grpc_url, db_url=args.db_url,
+            grpc_url=args.grpc_url, db_url=args.db_url, as_is=args.as_is,
         )
     except checker.UsageError as exc:
         sys.stderr.write("error: %s\n" % exc)
@@ -67,6 +68,10 @@ def main(argv=None):
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
-    if args.command == "new":
-        return _cmd_new(args)
-    return _cmd_check(args)
+    try:
+        if args.command == "new":
+            return _cmd_new(args)
+        return _cmd_check(args)
+    except Exception as exc:
+        sys.stderr.write("error: internal error: %s: %s\n" % (type(exc).__name__, " ".join(str(exc).split())))
+        return 2
