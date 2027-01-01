@@ -38,7 +38,12 @@ def _gen_ok(seed, out, fixed=False):
 
 
 def _lines(stdout):
-    return [ln for ln in stdout.splitlines() if ln.strip()]
+    """Report lines without the `tree ...` and `control ...` lines, which these tests do not look at."""
+    return [ln for ln in stdout.splitlines() if ln.strip() and not ln.startswith(("tree ", "control "))]
+
+
+def _control_lines(stdout):
+    return [ln for ln in stdout.splitlines() if ln.startswith("control ")]
 
 
 def _port_refuses(port):
@@ -370,12 +375,17 @@ def test_ac18_stub_login_ok_then_errors_list_vulnerable_expectation(trees, manif
 
 
 def test_ac18_stub_login_ok_then_errors_list_fixed_expectation(trees, manifests):
-    """AC18 steps answer 200 with an errors list and --fixed: all NOT_CONFIRMED, exit 0."""
+    """AC18 steps answer 200 with an errors list and --fixed: all NOT_CONFIRMED, but the stub refuses the
+    legitimate control requests too, so the result is MISMATCH (exit 1) with every control FAILED."""
     d = trees[STUB_SEED]
     m = manifests[STUB_SEED]
     with _GqlStub(m, (200, ERRORS_BODY)) as stub:
         r = support.run_cli("check", d, "--fixed", "--url", stub.base, "--wait", "2")
-    _assert_report(r, m, "NOT_CONFIRMED", 0, "OK")
+    _assert_report(r, m, "NOT_CONFIRMED", 1, "MISMATCH")
+    last = ("no_rate_limit", "rate_limit_per_request")
+    ordered = [b for b in m["bugs"] if b["class"] not in last] + [b for b in m["bugs"] if b["class"] in last]
+    want = [f"control {b['id']} {'PASSED' if b['class'] == 'no_depth_limit' else 'FAILED'}" for b in ordered]
+    assert _control_lines(r.stdout) == want, r.stdout
 
 
 def test_ac18_stub_non_json_step_body_is_no_response(trees, manifests):

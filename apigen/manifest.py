@@ -158,6 +158,7 @@ def build_manifest(plan):
                 "route": b["route"],
                 "method": b["method"],
                 "repro": b["repro"],
+                "control": b["control"],
             }
             for b in plan["bugs"]
         ],

@@ -57,7 +57,8 @@ def _new(out, seed, proto, db="sqlite", fixed=False):
 
 
 def _lines(text):
-    return [ln for ln in text.splitlines() if ln.strip()]
+    """Report lines without the `tree ...` and `control ...` lines, which these tests do not compare."""
+    return [ln for ln in text.splitlines() if ln.strip() and not ln.startswith(("tree ", "control "))]
 
 
 # ---------------------------------------------------------------- population

@@ -17,15 +17,22 @@ The output directory holds `manifest.json` (ground truth, not part of any docker
 
 Names of routes, fields and role values (external prefix, login and profile paths, admin prefix and leaves, user table columns, owner field, extra response field, role values, login body keys) are drawn from the seed and the domain by `apigen/names.py`. The same names are used by the vulnerable and the `--fixed` application and are recorded in the `names` key of `manifest.json` (`protocol` is `rest`); `apigen check` reads them from there.
 
-Every application has 3 or 4 operators and 3 to 6 regular users, drawn from the seed; the population is the same for all four protocols and for both variants. Each entry of `users` in `manifest.json` carries an `operator` flag, true for the accounts that have the operator role. `apigen check` logs in the accounts named in the steps of the errors and every user whose `operator` flag is the JSON value `true`; a regular user that no step names is not logged in. If one of these logins fails (the account is not listed, the reply is not `200`, or it carries no token), every error is `NO_RESPONSE` (exit `3`). A manifest without the flag is checked as before: only the named accounts are logged in.
+Every application has 3 or 4 operators and 3 to 6 regular users, drawn from the seed; the population is the same for all four protocols and for both variants. Each entry of `users` in `manifest.json` carries an `operator` flag, true for the accounts that have the operator role. `apigen check` logs in the accounts named in the steps of the errors (with `--fixed`, also the accounts of the control steps) and every user whose `operator` flag is the JSON value `true`; a regular user that no step names is not logged in. If one of these logins fails (the account is not listed, the reply is not `200`, or it carries no token), every error is `NO_RESPONSE` (exit `3`). A manifest without the flag is checked as before: only the named accounts are logged in.
 
 Judge the listed errors against a running application:
 
     python -m apigen check ./out/app3
     python -m apigen check ./out/app3 --fixed
+    python -m apigen check ./out/app3 --fixed --as-is
     python -m apigen check ./out/app3 --url http://127.0.0.1:8000 --wait 10
 
-Without `--url` the application is started on a free local port and stopped again. Each error is reported as `CONFIRMED`, `NOT_CONFIRMED` or `NO_RESPONSE`. Exit codes: `0` expectation met, `1` mismatch, `3` no response, `2` usage error.
+Without `--url` the application is started on a free local port and stopped again. Each error is reported as `CONFIRMED`, `NOT_CONFIRMED` or `NO_RESPONSE`. The second line of the report says which tree was run: `tree directory <dir>` (the application in the directory, as it is), `tree regenerated seed=<n> fixed` (a fixed application made again from the seed) or `tree url` (the application behind `--url`; nothing was started).
+
+A check with `--fixed` and without `--as-is` looks at a freshly generated tree, not at the directory: the fixed application is generated again from the seed of `manifest.json` and run, so a change made by hand in the directory is not looked at. `--as-is` runs the application in `DIR/app` as it is, also with `--fixed`, so that `--fixed` judges a change made by hand. `--as-is` cannot be used together with `--url`.
+
+Every error in `manifest.json` has a `control` step, in the form of the steps of `repro`: the legitimate request that the route of the error must still answer after the fix (for example the owner reads the own object, a user renames the own profile, the operator calls the admin route, a user signs in with the correct password). With `--fixed` the controls run before the steps of `repro`, and the report has one line `control <id> PASSED`, `FAILED` or `NO_RESPONSE` per error before the `RESULT` line. An error is satisfied when its step is `NOT_CONFIRMED` and its control is `PASSED`; an application that refuses everybody, the owner included, gives a `FAILED` control and a mismatch. A manifest without `control` steps (made by an older version) is refused with `--fixed`: generate the tree again. Without `--fixed` controls are not run.
+
+Exit codes: `0` expectation met (for `new`: the tree was written), `1` mismatch (an error is not as expected, or a control failed), `2` usage error, refused manifest, a failed `new`, or an internal error, `3` no response.
 
 ## GraphQL applications (`--proto`)
 
@@ -91,7 +98,7 @@ Judge a PostgreSQL tree without `--url` with `apigen check`, giving an empty dat
 
     python -m apigen check ./out/p3 --db-url postgresql://user:password@127.0.0.1:5432/emptydb
 
-`--db-url` is required for a PostgreSQL tree without `--url`, and a usage error (exit `2`) for a SQLite tree, together with `--url`, or when the address is not valid. With `--url` the engine does not matter. With `--fixed` the fixed tree is generated for PostgreSQL and run on that database.
+`--db-url` is required for a PostgreSQL tree without `--url`, and a usage error (exit `2`) for a SQLite tree, together with `--url`, or when the address is not valid. With `--url` the engine does not matter. With `--fixed` (without `--as-is`) the fixed tree is generated for PostgreSQL and run on that database.
 
 Known differences between the engines, and how the generated application answers them:
 

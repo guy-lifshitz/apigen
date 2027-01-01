@@ -764,9 +764,10 @@ def test_bug_entries_have_the_keys_and_steps_seeds_0_19():
             assert len(got) == len(want), (seed, fixed)
             for g, w in zip(got, want):
                 tag = (seed, fixed, w["id"], w["class"])
-                assert set(g) == BUG_KEYS, (tag, set(g))
+                assert set(g) - {"control"} == BUG_KEYS, (tag, set(g))
                 assert len(g["repro"]) == 1, tag
                 assert set(g["repro"][0]) == STEP_KEYS, tag
+                g = {k: v for k, v in g.items() if k != "control"}
                 assert g == w, (tag, g, w)
                 seen[w["class"]] += 1
     assert set(seen) == set(COMMON), seen

@@ -1,7 +1,7 @@
 import datetime
 import hashlib
 
-from . import domains, gql, grpc_plan, names as namepool
+from . import controls, domains, gql, grpc_plan, names as namepool
 from .prng import Stream
 
 CLASSES = ["bola", "mass_assignment", "data_exposure", "bfla", "no_rate_limit"]
@@ -246,10 +246,10 @@ def build_plan(seed, fixed=False, proto="rest"):
     if proto == "mixed":
         from . import mixed_plan
 
-        return mixed_plan.build(int(seed), fixed)
+        return controls.attach(mixed_plan.build(int(seed), fixed))
     if proto not in ("rest", "graphql", "grpc"):
         raise ValueError("unknown protocol: %r" % (proto,))
-    return build_data_plan(seed, fixed, proto)
+    return controls.attach(build_data_plan(seed, fixed, proto))
 
 
 def build_data_plan(seed, fixed, proto, mixed=False):

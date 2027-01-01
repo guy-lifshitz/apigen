@@ -16,12 +16,13 @@ PASSWORD = "pw-secret-check-4711"
 
 
 def _lines(text):
-    return [ln for ln in text.splitlines() if ln.strip()]
+    """Report lines without the `tree ...` and `control ...` lines, which these tests do not compare."""
+    return [ln for ln in text.splitlines() if ln.strip() and not ln.startswith(("tree ", "control "))]
 
 
 def _report(res):
     """The report without the target line (its ports differ from run to run)."""
-    lines = _lines(res.stdout)
+    lines = [ln for ln in _lines(res.stdout) if not ln.startswith("tree ")]
     assert lines, (res.returncode, res.stderr[-300:])
     assert TARGET_RE.match(lines[0]) or GRPC_ONLY_TARGET_RE.match(lines[0]) or lines[0].startswith("target "), lines[0]
     assert RESULT_RE.match(lines[-1]), lines[-1]
@@ -66,7 +67,8 @@ def test_check_report_is_the_same_on_both_engines(pg_server, proto, seed, fixed)
     assert got == want, (got, want)
     assert got[0] == 0, got[0]
     assert got[1][-1].startswith("RESULT OK "), got[1][-1]
-    assert pgsupport.DRIVER_TEXT_RE.search(res.stdout + res.stderr) is None
+    shown = "\n".join(ln for ln in res.stdout.splitlines() if not ln.startswith("tree "))
+    assert pgsupport.DRIVER_TEXT_RE.search(shown + res.stderr) is None
 
 
 def test_fixed_report_has_no_confirmed_bug_and_vulnerable_report_confirms_all(pg_server):

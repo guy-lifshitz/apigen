@@ -35,7 +35,8 @@ BUG_LINE_RE = re.compile(r"^(B\d+) (\S+) (\S+) (\S+) (CONFIRMED|NOT_CONFIRMED|NO
 
 
 def _lines(stdout):
-    return [ln for ln in stdout.splitlines() if ln.strip()]
+    """Report lines without the `tree ...` and `control ...` lines, which these tests do not look at."""
+    return [ln for ln in stdout.splitlines() if ln.strip() and not ln.startswith(("tree ", "control "))]
 
 
 def _new(seed, out, fixed=False, proto="mixed"):

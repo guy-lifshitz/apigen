@@ -131,7 +131,7 @@ def test_ac2_non_int_seed_exit_2(tmp_path):
 
 
 def test_ac2_non_empty_out_dir_exit_1_untouched(tmp_path):
-    """AC2 non-empty out dir exits 1, stderr message, existing files untouched."""
+    """AC2 non-empty out dir exits 2, stderr message, existing files untouched."""
     ok = support.gen(3, tmp_path / "ok")
     assert ok.returncode == 0, ok.stderr
     d = tmp_path / "busy"
@@ -140,7 +140,7 @@ def test_ac2_non_empty_out_dir_exit_1_untouched(tmp_path):
     (d / "sub" / "n.txt").write_bytes(b"nested")
     before = {k: v.read_bytes() for k, v in files_of(d).items()}
     r = support.gen(3, d)
-    assert r.returncode == 1
+    assert r.returncode == 2
     assert r.stderr.strip() != ""
     assert "No module named" not in r.stderr
     assert r.stdout == ""

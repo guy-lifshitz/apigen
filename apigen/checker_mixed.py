@@ -3,7 +3,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from . import checker, generate, protoschema, runner
+from . import checker, protoschema, runner
 from .checker import CONFIRMED, NO_RESPONSE, UsageError
 
 
@@ -52,7 +52,11 @@ def _targets(data, url, grpc_url):
     return base, address
 
 
-def _prepare(directory, manifest, fixed):
+def _all_steps(bug, fixed):
+    return list(bug["repro"]) + ([bug["control"]] if fixed else [])
+
+
+def _prepare(directory, manifest, kind, fixed):
     block = manifest["grpc"]
     path = Path(directory) / block["proto_file"]
     try:
@@ -68,14 +72,15 @@ def _prepare(directory, manifest, fixed):
             "malformed proto file %s: %s" % (checker._one_line(block["proto_file"]), checker._one_line(exc))
         )
     table = checker._grpc_table(model)
-    if fixed:
+    fallback = checker._grpc_fallback(manifest, kind, fixed)
+    if checker._grpc_uses_built(kind, fixed):
         built = checker._grpc_built(manifest)
         checker._grpc_subset(model, built)
         model = built
     try:
         checker._grpc_method(table, block["me_method"])
         for bug in manifest["bugs"]:
-            for step in bug["repro"]:
+            for step in _all_steps(bug, fixed):
                 if step["protocol"] == "grpc":
                     checker._grpc_method(table, step["path"])
         table = checker._grpc_table(model)
@@ -83,13 +88,11 @@ def _prepare(directory, manifest, fixed):
         me_payload = protoschema.encode(model, me["request"], {})
         steps = {}
         for bug in manifest["bugs"]:
-            for step in bug["repro"]:
+            for step in _all_steps(bug, fixed):
                 if step["protocol"] != "grpc":
                     continue
                 method = checker._grpc_method(table, step["path"])
-                body = step.get("json")
-                body = {} if body is None else body
-                steps[id(step)] = (step, method, protoschema.encode(model, method["request"], body))
+                steps[id(step)] = (step, method, checker._grpc_encoded(model, fallback, method, step))
     except ValueError as exc:
         raise UsageError("request does not fit the proto file: %s" % checker._one_line(exc))
     except (KeyError, TypeError, AttributeError) as exc:
@@ -114,11 +117,11 @@ def _proved(grpc, channel, base, manifest, prepared, token, timeout):
     return status == "OK"
 
 
-def _tokens(grpc, channel, base, manifest, prepared, timeout):
+def _tokens(grpc, channel, base, manifest, prepared, timeout, fixed=False):
     creds = {u["username"]: u["password"] for u in manifest["users"]}
     names = manifest["names"]
     tokens = {}
-    for who in checker._used_users(manifest):
+    for who in checker._used_users(manifest, fixed):
         if who not in creds:
             return None
         status, raw = runner.http_request(
@@ -154,29 +157,32 @@ def _tokens(grpc, channel, base, manifest, prepared, timeout):
 def _run_steps(grpc, channel, base, manifest, prepared, tokens, timeout, fixed=False, fresh=None):
     scheme = manifest["auth"]["scheme"]
 
+    def run_one(original, step):
+        if step["protocol"] == "rest":
+            return checker._run_step(base, scheme, tokens, step, timeout)
+        if step["protocol"] == "graphql":
+            return checker._gql_run_step(base, scheme, tokens, step, timeout)
+        _, method, payload = prepared["steps"][id(original)]
+        return checker._grpc_run_step(grpc, channel, manifest, prepared, tokens, (step, method, payload), timeout)
+
     def judge_one(bug, who):
         verdict = CONFIRMED
         for original in bug["repro"]:
             step = checker._fresh_step(original, who) if who is not None else original
-            if step["protocol"] == "rest":
-                verdict = checker._run_step(base, scheme, tokens, step, timeout)
-            elif step["protocol"] == "graphql":
-                verdict = checker._gql_run_step(base, scheme, tokens, step, timeout)
-            else:
-                _, method, payload = prepared["steps"][id(original)]
-                verdict = checker._grpc_run_step(
-                    grpc, channel, manifest, prepared, tokens, (step, method, payload), timeout
-                )
+            verdict = run_one(original, step)
             if verdict != CONFIRMED:
                 break
         return verdict
 
+    controls = None
+    if fixed:
+        controls = checker._run_controls(manifest, lambda bug: run_one(bug["control"], bug["control"]))
     statuses = {}
     for bug in checker._ordered(manifest["bugs"]):
         statuses[bug["id"]] = judge_one(bug, None)
     if fresh is not None:
         checker._merge_fresh(manifest, fixed, statuses, lambda bug: judge_one(bug, fresh))
-    return statuses
+    return statuses, controls
 
 
 def _target(base, address):
@@ -192,35 +198,22 @@ def _judge(grpc, base, address, manifest, prepared, fixed, wait, timeout, proc=N
         return checker._report(_target(base, address), manifest, statuses, fixed), False
     channel = grpc.insecure_channel(address, options=checker.CHANNEL_OPTIONS) if address is not None else None
     try:
-        ready_tokens = _tokens(grpc, channel, base, manifest, prepared, timeout)
+        controls = None
+        ready_tokens = _tokens(grpc, channel, base, manifest, prepared, timeout, fixed)
         if ready_tokens is None:
             statuses = {b["id"]: NO_RESPONSE for b in manifest["bugs"]}
         else:
             tokens, fresh = ready_tokens
-            statuses = _run_steps(grpc, channel, base, manifest, prepared, tokens, timeout, fixed, fresh)
+            statuses, controls = _run_steps(grpc, channel, base, manifest, prepared, tokens, timeout, fixed, fresh)
     finally:
         if channel is not None:
             channel.close()
-    return checker._report(_target(base, address), manifest, statuses, fixed), ready
+    return checker._report(_target(base, address), manifest, statuses, fixed, controls), ready
 
 
-def _run_local(grpc, directory, manifest, prepared, fixed, wait, timeout, temps, db_url=None):
+def _run_local(grpc, directory, manifest, prepared, kind, fixed, wait, timeout, temps, db_url=None):
     data = manifest["mixed"]["data"]
-    if fixed:
-        holder = tempfile.mkdtemp(prefix="apigen-tree-")
-        temps.append(holder)
-        try:
-            generate.generate(
-                manifest["seed"], Path(holder) / "tree", fixed=True, proto="mixed",
-                db="sqlite" if db_url is None else "postgres",
-            )
-        except Exception as exc:
-            raise UsageError("cannot generate the fixed tree: %s" % checker._one_line(exc))
-        app_dir = Path(holder) / "tree" / "app"
-    else:
-        app_dir = Path(directory) / "app"
-        if not app_dir.is_dir():
-            raise UsageError("app directory not found in %s" % checker._one_line(directory))
+    app_dir = checker.prepare_tree(kind, directory, manifest, db_url, temps)
     data_dir = tempfile.mkdtemp(prefix="apigen-data-")
     temps.append(data_dir)
     report = None
@@ -246,20 +239,20 @@ def _run_local(grpc, directory, manifest, prepared, fixed, wait, timeout, temps,
     return report
 
 
-def check(directory, manifest, fixed, url, grpc_url, wait, timeout, db_url=None):
+def check(directory, manifest, kind, fixed, url, grpc_url, wait, timeout, db_url=None):
     data = _validate(manifest)
     base, address = _targets(data, url, grpc_url)
     prepared = None
     grpc = None
     if data == "grpc":
-        prepared = _prepare(directory, manifest, fixed)
+        prepared = _prepare(directory, manifest, kind, fixed)
         grpc = checker._grpc_import()
     if base is not None:
         report, _ready = _judge(grpc, base, address, manifest, prepared, fixed, wait, timeout)
         return report
     temps = []
     try:
-        return _run_local(grpc, directory, manifest, prepared, fixed, wait, timeout, temps, db_url)
+        return _run_local(grpc, directory, manifest, prepared, kind, fixed, wait, timeout, temps, db_url)
     finally:
         for path in temps:
             shutil.rmtree(path, ignore_errors=True)

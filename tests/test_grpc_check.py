@@ -43,7 +43,12 @@ def _new_grpc(seed, out, fixed=False):
 
 
 def _lines(stdout):
-    return [ln for ln in stdout.splitlines() if ln.strip()]
+    """Report lines without the `tree ...` and `control ...` lines, which these tests do not look at."""
+    return [ln for ln in stdout.splitlines() if ln.strip() and not ln.startswith(("tree ", "control "))]
+
+
+def _control_lines(stdout):
+    return [ln for ln in stdout.splitlines() if ln.startswith("control ")]
 
 
 def _port_refuses(port):
@@ -661,7 +666,12 @@ def test_stub_permission_denied_steps_are_not_confirmed_and_reflection_is_never_
         _assert_report(r, m, "NOT_CONFIRMED", 1, "MISMATCH", stub.addr)
     with _GrpcStub(m, step=("abort", "PERMISSION_DENIED")) as stub2:
         r = support.run_cli("check", d, "--fixed", "--url", stub2.addr, "--wait", "2")
-        _assert_report(r, m, "NOT_CONFIRMED", 0, "OK", stub2.addr)
+        # The stub refuses the legitimate control requests as well, so the fixed check ends in a mismatch.
+        _assert_report(r, m, "NOT_CONFIRMED", 1, "MISMATCH", stub2.addr)
+        last = ("no_rate_limit", "rate_limit_per_request")
+        ordered = [b for b in m["bugs"] if b["class"] not in last] + [b for b in m["bugs"] if b["class"] in last]
+        want = [f"control {b['id']} {'PASSED' if b['class'] in last else 'FAILED'}" for b in ordered]
+        assert _control_lines(r.stdout) == want, r.stdout
     for s in (stub, stub2):
         assert len(s.calls) > 2, "steps were never sent"
         assert not [p for p in s.seen if "reflection" in p.lower()], s.seen
